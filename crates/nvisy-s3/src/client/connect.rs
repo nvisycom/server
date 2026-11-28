@@ -24,8 +24,10 @@ impl BlobStore {
     /// credentials are used. Otherwise credentials come from the environment
     /// chain: the `AWS_*` variables, then web identity (EKS), ECS container
     /// credentials, and EC2 instance metadata; shared profile files (`~/.aws`)
-    /// are not read. `endpoint` targets an S3-compatible server, with plaintext
-    /// HTTP allowed only when it is an `http://` URL; unset targets AWS S3.
+    /// are not read. `endpoint` targets an S3-compatible server, falling back to
+    /// `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT` from the environment chain, with
+    /// plaintext HTTP allowed only when it is an `http://` URL; with none of
+    /// these set, the client targets AWS S3.
     ///
     /// This does not contact the service. Call [`ping`](Self::ping) to verify
     /// endpoint reachability, credentials, and bucket access.
@@ -79,15 +81,9 @@ impl BlobStore {
                     .with_read_timeout(READ_TIMEOUT),
             );
 
-        if let Some(endpoint) = &config.endpoint {
-            let endpoint = if config.force_path_style {
-                endpoint.clone()
-            } else {
-                virtual_hosted_endpoint(endpoint, &config.bucket)?
-            };
-            // The S3-specific endpoint key outranks the generic one, so setting it
-            // keeps an `AWS_ENDPOINT_URL_S3` read by `from_env` from overriding
-            // the configured endpoint.
+        if let Some(endpoint) = resolve_endpoint(config, &builder)? {
+            // The S3-specific key outranks the generic one, so the resolved
+            // endpoint is the one the client uses.
             builder = builder
                 .with_allow_http(endpoint.starts_with("http://"))
                 .with_config(AmazonS3ConfigKey::S3Endpoint, endpoint);
@@ -97,6 +93,23 @@ impl BlobStore {
             .build()
             .map_err(|err| Error::Config(err.to_string()))?;
         Ok(Self::new(ObjectStoreClient::new(store)))
+    }
+}
+
+/// The endpoint the client should use, already shaped for the addressing style:
+/// the configured endpoint, else one `builder` read from the environment
+/// (`AWS_ENDPOINT_URL_S3`, then `AWS_ENDPOINT`), else `None` for AWS S3.
+fn resolve_endpoint(config: &S3Config, builder: &AmazonS3Builder) -> Result<Option<String>> {
+    let endpoint = config
+        .endpoint
+        .clone()
+        .or_else(|| builder.get_config_value(&AmazonS3ConfigKey::S3Endpoint))
+        .or_else(|| builder.get_config_value(&AmazonS3ConfigKey::Endpoint));
+    match endpoint {
+        Some(endpoint) if !config.force_path_style => {
+            virtual_hosted_endpoint(&endpoint, &config.bucket).map(Some)
+        }
+        endpoint => Ok(endpoint),
     }
 }
 
@@ -116,7 +129,20 @@ fn virtual_hosted_endpoint(endpoint: &str, bucket: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::virtual_hosted_endpoint;
+    use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
+
+    use super::{S3Config, resolve_endpoint, virtual_hosted_endpoint};
+
+    fn config(endpoint: Option<&str>, force_path_style: bool) -> S3Config {
+        S3Config {
+            bucket: "blobs".to_owned(),
+            region: "us-east-1".to_owned(),
+            endpoint: endpoint.map(str::to_owned),
+            force_path_style,
+            access_key_id: None,
+            secret_access_key: None,
+        }
+    }
 
     #[test]
     fn virtual_hosted_endpoint_prefixes_the_bucket() {
@@ -129,5 +155,32 @@ mod tests {
                 .unwrap(),
             "https://blobs.acct.r2.cloudflarestorage.com:8443"
         );
+    }
+
+    #[test]
+    fn environment_endpoints_get_the_same_addressing_as_configured_ones() {
+        let env = AmazonS3Builder::new()
+            .with_config(AmazonS3ConfigKey::Endpoint, "https://generic.example.com")
+            .with_config(AmazonS3ConfigKey::S3Endpoint, "https://s3.example.com");
+        let none = AmazonS3Builder::new();
+
+        // The configured endpoint wins over the environment's.
+        assert_eq!(
+            resolve_endpoint(&config(Some("https://cfg.example.com"), false), &env).unwrap(),
+            Some("https://blobs.cfg.example.com".to_owned())
+        );
+        // The S3-specific environment key wins over the generic one, and is
+        // prefixed with the bucket in virtual-hosted mode.
+        assert_eq!(
+            resolve_endpoint(&config(None, false), &env).unwrap(),
+            Some("https://blobs.s3.example.com".to_owned())
+        );
+        let generic = AmazonS3Builder::new()
+            .with_config(AmazonS3ConfigKey::Endpoint, "http://localhost:9000");
+        assert_eq!(
+            resolve_endpoint(&config(None, true), &generic).unwrap(),
+            Some("http://localhost:9000".to_owned())
+        );
+        assert_eq!(resolve_endpoint(&config(None, false), &none).unwrap(), None);
     }
 }
