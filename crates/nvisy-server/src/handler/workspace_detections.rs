@@ -434,7 +434,8 @@ fn edit_detection_docs(op: TransformOperation) -> TransformOperation {
              detection, or add one the analysis missed), or clears them when `edits` is omitted. \
              The edits are validated against the detection's analysis before being stored (400 on \
              an unknown target or modality mismatch), persist on the detection, and are layered \
-             over its base analysis at redact time so they survive between redactions. Pass the \
+             over its base analysis at redact time so they survive between redactions. Text spans \
+             are UTF-8 byte offsets into the decoded text, not character offsets. Pass the \
              `editSetRev` you last read; a stale value is rejected with 409. Requires \
              RunRedactions.",
         )

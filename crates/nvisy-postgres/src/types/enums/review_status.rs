@@ -10,11 +10,10 @@ db_enum! {
     /// explicit reviewer decisions, not by assignment: a review opens at `Draft`;
     /// `submit` moves it to `InReview`; a reviewer can `request-changes`
     /// (`ChangesRequested`, from which `submit` returns it to `InReview`) or
-    /// `approve`. An approval reaches `Approved` once the workspace's required number
-    /// of distinct approvals is met, and rests at `PartiallyApproved` in between
-    /// (only reachable when two or more approvals are required). Reopening an
-    /// `Approved` review returns it to `InReview`, as does pointing a review that
-    /// has approvals at a different detection.
+    /// `approve`. Each approval names one redaction of the document, and only
+    /// approvals of the same redaction count toward the workspace's required
+    /// number. Requesting changes and reopening clear every approval. Unassigning
+    /// an approver deletes their approval, which can only demote the review.
     pub enum ReviewStatus: Default = Draft, "crate::schema::sql_types::ReviewStatus" {
         /// Opened, edits being assembled; `submit` sends it for review.
         Draft = "draft",
@@ -22,13 +21,13 @@ db_enum! {
         InReview = "in_review",
         /// A reviewer requested changes; `submit` returns it to `InReview`.
         ChangesRequested = "changes_requested",
-        /// Some, but not all, required approvals are in. Only reachable when the
-        /// workspace requires two or more approvals. An approver may already have
-        /// bound the redaction the remaining approvals must endorse.
+        /// At least one approval is in, but no redaction has the required number
+        /// of approvals yet. Only reachable when the workspace requires two or
+        /// more. Approvals of different redactions do not combine.
         PartiallyApproved = "partially_approved",
-        /// Signed off: the required approvals are in. When an approver named a
-        /// redaction, that redaction is the review's output; otherwise the review
-        /// has none.
+        /// Signed off: one redaction has the required number of approvals, and
+        /// it is the review's output (`redactionId`). Reopening returns the review
+        /// to `InReview`.
         Approved = "approved",
     }
 }

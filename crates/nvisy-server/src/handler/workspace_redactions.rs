@@ -119,8 +119,10 @@ async fn get_redaction_review(
 fn get_redaction_review_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Get redaction review")
         .description(
-            "Returns the redaction's review audit: the detection analysis with the reviewer's \
-             edits applied and the per-entity redaction outcome recorded.",
+            "Returns the redaction's review audit: the detection's base analysis with the \
+             reviewer edits in force at redact time applied, and the per-entity redaction \
+             outcome recorded. Unlike the detection's findings, it is fixed once the redaction \
+             is made.",
         )
         .response::<200, Json<Audit>>()
         .response::<409, Json<ErrorResponse>>()

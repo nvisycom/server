@@ -80,6 +80,7 @@ impl From<SyncScheduleInput> for SyncScheduleInputDomain {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceConnection {
     /// Human-readable connection display name.
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
     pub display_name: String,
     /// Whether the connection is enabled. Omit to default to active; set `false`
@@ -124,6 +125,7 @@ pub struct OAuthStartPathParams {
 #[garde(allow_unvalidated)]
 pub struct StartFileServiceOAuth {
     /// Human-readable name for the connection to be created on success.
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
     pub display_name: String,
     /// Where to scope the sync: a folder id (Drive, `OneDrive`, Box) or a folder
@@ -157,6 +159,7 @@ pub struct OAuthCallbackQuery {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspaceConnection {
     /// Human-readable connection display name.
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank_opt))]
     pub display_name: Option<String>,
     /// Whether the connection is enabled. `false` disables it (pausing scheduled

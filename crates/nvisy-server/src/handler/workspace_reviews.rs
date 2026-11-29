@@ -636,8 +636,12 @@ async fn remove_review_assignee(
 fn remove_review_assignee_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Unassign a reviewer")
         .description(
-            "Removes a reviewer from a review. Assignment is metadata and does not \
-             change the review's status. Requires AssignReviews.",
+            "Removes a reviewer from a review, deleting their approval if they gave \
+             one. Losing an approval can only demote: an approved review whose \
+             redaction falls below the required number of approvals returns to \
+             partially_approved (or in_review when none are left) and drops its \
+             output, and a partially_approved review with none left returns to \
+             in_review. Requires AssignReviews.",
         )
         .response::<200, Json<WorkspaceReview>>()
 }

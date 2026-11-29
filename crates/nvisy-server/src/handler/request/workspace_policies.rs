@@ -183,6 +183,7 @@ impl From<UpdateWorkspacePolicy> for UpdatePolicyInput {
 #[serde(rename_all = "camelCase")]
 pub struct PromoteWorkspacePolicy {
     /// Human-readable display name for the promoted policy (1-255 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
     pub display_name: String,
 }

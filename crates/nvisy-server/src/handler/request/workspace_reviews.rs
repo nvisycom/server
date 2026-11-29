@@ -26,6 +26,7 @@ pub struct WorkspaceReviewPathParams {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceReview {
     /// The review's title (1-255 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
     pub display_name: String,
 }
@@ -52,7 +53,7 @@ pub struct RenameWorkspaceReview {
     // schemars ignores `garde(inner(..))` on an `Option`, so restate the bounds for
     // the generated schema; garde still enforces them at runtime.
     #[garde(inner(length(chars, min = 1, max = 255), custom(validate_non_blank)))]
-    #[schemars(length(min = 1, max = 255))]
+    #[schemars(length(min = 1, max = 255), pattern(r"\S"))]
     pub display_name: Option<String>,
 }
 
@@ -84,6 +85,7 @@ pub struct WorkspaceCommentPathParams {
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceComment {
     /// The comment text (1-10000 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 10_000), custom(validate_non_blank))]
     pub body: String,
 }
@@ -94,6 +96,7 @@ pub struct CreateWorkspaceComment {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateWorkspaceComment {
     /// The new comment text (1-10000 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(length(chars, min = 1, max = 10_000), custom(validate_non_blank))]
     pub body: String,
 }

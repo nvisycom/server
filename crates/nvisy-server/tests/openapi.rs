@@ -122,6 +122,19 @@ async fn schema_bounds_match_the_server() {
         schemas["RedactionKey"]["pattern"],
         "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
     );
+
+    // A blank title or comment is rejected, so the schema requires a
+    // non-whitespace character.
+    for (schema, field) in [
+        ("CreateWorkspaceReview", "displayName"),
+        ("RenameWorkspaceReview", "displayName"),
+        ("CreateWorkspaceComment", "body"),
+    ] {
+        assert_eq!(
+            schemas[schema]["properties"][field]["pattern"], "\\S",
+            "{schema}.{field} pattern"
+        );
+    }
 }
 
 /// The invite-code preview needs a signed-in caller, so it declares the bearer

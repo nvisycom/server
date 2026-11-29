@@ -57,7 +57,9 @@ async fn get_detection_analysis(
 fn get_detection_analysis_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Get detection findings")
         .description(
-            "Returns the detection's detected findings (the analyzed document) for review.",
+            "Returns the detection's base analysis: what detection found, without reviewer \
+             edits. The edits are stored on the detection (`editSet`) and applied at redact \
+             time; a redaction's applied result is its review audit.",
         )
         .response::<200, Json<Audit>>()
         .response::<409, Json<ErrorResponse>>()

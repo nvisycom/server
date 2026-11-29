@@ -26,6 +26,7 @@ use crate::response::{ErrorKind, Result};
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspace {
     /// Display name of the workspace (2-32 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(length(min = 2, max = 32, chars), custom(validate_non_blank))]
     pub display_name: String,
     /// Optional handle. Derived from the display name when omitted.
@@ -85,6 +86,7 @@ impl CreateWorkspace {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspace {
     /// New display name for the workspace (2-32 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(length(min = 2, max = 32, chars), custom(validate_non_blank_opt))]
     pub display_name: Option<String>,
     /// New description for the workspace (max 500 characters).

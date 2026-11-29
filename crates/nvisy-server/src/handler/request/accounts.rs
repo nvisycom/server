@@ -21,6 +21,7 @@ pub struct UpdateAccount {
     /// New account handle.
     pub username: Option<Handle>,
     /// New display name (2-32 characters).
+    #[schemars(pattern(r"\S"))]
     #[garde(
         length(chars, min = 2, max = 32),
         custom(validate_non_blank_opt),
