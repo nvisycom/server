@@ -481,11 +481,21 @@ diesel::table! {
 diesel::table! {
     use diesel::sql_types::*;
 
+    workspace_review_approvals (review_id, account_id) {
+        review_id -> Uuid,
+        account_id -> Uuid,
+        redaction_id -> Uuid,
+        approved_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
     workspace_review_assignees (review_id, account_id) {
         review_id -> Uuid,
         account_id -> Uuid,
         created_at -> Timestamptz,
-        approved_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -526,7 +536,6 @@ diesel::table! {
         id -> Uuid,
         workspace_id -> Uuid,
         document_id -> Uuid,
-        detection_id -> Nullable<Uuid>,
         redaction_id -> Nullable<Uuid>,
         author_account_id -> Uuid,
         display_name -> Text,
@@ -619,6 +628,7 @@ diesel::joinable!(workspace_redactions -> accounts (account_id));
 diesel::joinable!(workspace_redactions -> workspace_blobs (review_audit_blob_id));
 diesel::joinable!(workspace_redactions -> workspace_detections (detection_id));
 diesel::joinable!(workspace_redactions -> workspace_documents (output_document_id));
+diesel::joinable!(workspace_review_approvals -> workspace_redactions (redaction_id));
 diesel::joinable!(workspace_review_assignees -> accounts (account_id));
 diesel::joinable!(workspace_review_assignees -> workspace_reviews (review_id));
 diesel::joinable!(workspace_review_comments -> accounts (author_account_id));
@@ -626,7 +636,6 @@ diesel::joinable!(workspace_review_comments -> workspace_reviews (review_id));
 diesel::joinable!(workspace_review_events -> accounts (actor_account_id));
 diesel::joinable!(workspace_review_events -> workspace_reviews (review_id));
 diesel::joinable!(workspace_reviews -> accounts (author_account_id));
-diesel::joinable!(workspace_reviews -> workspace_detections (detection_id));
 diesel::joinable!(workspace_reviews -> workspace_redactions (redaction_id));
 diesel::joinable!(workspace_reviews -> workspaces (workspace_id));
 diesel::joinable!(workspace_webhooks -> accounts (created_by));
@@ -657,6 +666,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     workspace_policy_versions,
     workspace_providers,
     workspace_redactions,
+    workspace_review_approvals,
     workspace_review_assignees,
     workspace_review_comments,
     workspace_review_events,

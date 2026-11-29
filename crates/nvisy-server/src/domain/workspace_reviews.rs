@@ -1,7 +1,6 @@
 //! Review domain logic: opening a review, its discussion (comments, mentions, the
-//! assistant), renaming, deletion, pointing at the detection under review, the
-//! approval lifecycle (submit, request changes, approve, reopen), assignment, and
-//! the review queue.
+//! assistant), renaming, deletion, the approval lifecycle (submit, request
+//! changes, approve, reopen), assignment, and the review queue.
 //!
 //! A review is a named discussion on a document with an explicit approval lifecycle.
 //! Its discussion and its approval workflow share one aggregate — mention
@@ -63,23 +62,19 @@ impl WorkspaceReviewService {
         }
     }
 
-    /// Opens a new review on a document with the given title, optionally against the
-    /// detection it will review, recording the `review.opened` event (and
-    /// the detection id in the opened event's target when a detection is given).
+    /// Opens a new review on a document with the given title, recording the
+    /// `review.opened` event.
     ///
     /// A document may have many concurrent reviews (one per audience).
     ///
     /// # Errors
     ///
-    /// - `NotFound` if the document, or the given detection, does not exist in the
-    ///   workspace.
-    /// - `BadRequest` if the detection is for a different document than the review.
+    /// - `NotFound` if the document does not exist in the workspace.
     /// - A database error if the query fails.
     pub async fn open(
         &self,
         origin: event::EventOrigin<'_>,
         document_id: Uuid,
-        detection_id: Option<Uuid>,
         display_name: String,
     ) -> Result<ReviewDetails> {
         let mut conn = self.postgres.get_connection().await?;
@@ -89,18 +84,12 @@ impl WorkspaceReviewService {
             .await?
             .ok_or_else(|| Error::not_found(Resource::Document))?;
 
-        // A detection the review opens against must analyze the review's document.
-        if let Some(detection_id) = detection_id {
-            ensure_detection_on(&mut conn, workspace_id, detection_id, document_id).await?;
-        }
-
         let review = conn
             .transaction(async |conn| {
                 let review = conn
                     .create_review(NewWorkspaceReview {
                         workspace_id,
                         document_id,
-                        detection_id,
                         author_account_id: origin.account_id,
                         display_name,
                     })
@@ -415,34 +404,6 @@ impl WorkspaceReviewService {
         Ok(())
     }
 
-    /// Points a review at the detection it is currently reviewing (its subject). Used
-    /// on open and whenever the document is re-detected. Idempotent when the review
-    /// already points at the detection; moving an approved or partially approved
-    /// review to a different one clears its approvals and returns it to
-    /// `in_review`.
-    ///
-    /// # Errors
-    ///
-    /// - `NotFound` if the review or the detection does not exist in the workspace.
-    /// - `BadRequest` if the detection is for a different document than the review.
-    /// - A database error if the query fails.
-    pub async fn point_detection(
-        &self,
-        workspace_id: Uuid,
-        review_id: Uuid,
-        detection_id: Uuid,
-        actor: Uuid,
-    ) -> Result<ReviewDetails> {
-        let mut conn = self.postgres.get_connection().await?;
-        let review = find_review(&mut conn, workspace_id, review_id).await?;
-        // A review's subject is always its own document's detection.
-        ensure_detection_on(&mut conn, workspace_id, detection_id, review.document_id).await?;
-
-        let review = conn.point_detection(review_id, detection_id, actor).await?;
-        tracing::info!(target: TRACING_TARGET, "Review pointed at detection");
-        Ok(conn.review_details(review).await?)
-    }
-
     /// Submits (or resubmits) a review for review, moving it to `in_review` and
     /// raising the review-submitted event. Allowed from `draft` or
     /// `changes_requested`.
@@ -478,17 +439,17 @@ impl WorkspaceReviewService {
             .await
     }
 
-    /// Records the caller's approval of a review (by stamping their assignee row),
-    /// optionally recording the approved redaction as its output. The review reaches
-    /// `approved` once the number of approved assignees meets the workspace's
-    /// `min_approvals`, otherwise it rests at `partially_approved`. Raises the
-    /// review-approved event only when the quorum is reached. Honors the workspace's
-    /// `author_can_approve` policy.
+    /// Records the caller's approval of `redaction_id`, a redaction of the review's
+    /// document. The review reaches `approved`, with that redaction as its output,
+    /// once the workspace's `min_approvals` assignees approve the same redaction;
+    /// until then it rests at `partially_approved`. A reviewer holds one approval,
+    /// so approving another redaction moves theirs. Raises the review-approved event
+    /// only when the quorum is reached. Honors the workspace's `author_can_approve`
+    /// policy.
     ///
     /// # Errors
     ///
-    /// - `NotFound` if the review, or the given redaction, does not exist in the
-    ///   workspace.
+    /// - `NotFound` if the review or the redaction does not exist in the workspace.
     /// - `Conflict` if the review is not awaiting a decision.
     /// - `Forbidden` if the caller is not an assigned reviewer, or is the author
     ///   approving their own review where the workspace forbids it.
@@ -498,7 +459,7 @@ impl WorkspaceReviewService {
         &self,
         origin: event::EventOrigin<'_>,
         review_id: Uuid,
-        redaction_id: Option<Uuid>,
+        redaction_id: Uuid,
     ) -> Result<ReviewDetails> {
         let mut conn = self.postgres.get_connection().await?;
         let workspace_id = origin.workspace_id;
@@ -511,8 +472,8 @@ impl WorkspaceReviewService {
                 .with_message("Only a review awaiting a decision can be approved"));
         }
 
-        // A reviewer approves by stamping their own assignee row, so the caller must
-        // be an assigned reviewer of this review.
+        // Only an assigned reviewer approves; their approval is recorded against
+        // their assignee row in the approvals table.
         let assignees = conn.list_review_assignees(review_id).await?;
         if !assignees.iter().any(|a| a.id == origin.account_id) {
             return Err(ErrorKind::Forbidden
@@ -525,21 +486,18 @@ impl WorkspaceReviewService {
                 .with_message("The author of a review cannot approve it in this workspace"));
         }
 
-        // The approved output, when given, must be a redaction of the review's own
-        // document.
-        if let Some(redaction_id) = redaction_id {
-            let redaction = conn
-                .find_redaction_in_workspace(workspace_id, redaction_id)
-                .await?
-                .ok_or_else(|| Error::not_found(Resource::Redaction))?;
-            let detection = conn
-                .find_workspace_detection_by_id(workspace_id, redaction.detection_id)
-                .await?
-                .ok_or_else(|| Error::not_found(Resource::Detection))?;
-            if detection.input_document_id != review.document_id {
-                return Err(ErrorKind::BadRequest
-                    .with_message("Redaction is for a different document than this review"));
-            }
+        // The approved redaction must be one of the review's own document.
+        let redaction = conn
+            .find_redaction_in_workspace(workspace_id, redaction_id)
+            .await?
+            .ok_or_else(|| Error::not_found(Resource::Redaction))?;
+        let detection = conn
+            .find_workspace_detection_by_id(workspace_id, redaction.detection_id)
+            .await?
+            .ok_or_else(|| Error::not_found(Resource::Detection))?;
+        if detection.input_document_id != review.document_id {
+            return Err(ErrorKind::BadRequest
+                .with_message("Redaction is for a different document than this review"));
         }
 
         let document = review_document(&mut conn, &review).await?;
@@ -550,14 +508,6 @@ impl WorkspaceReviewService {
                 let outcome = conn
                     .approve_review(review_id, origin.account_id, required, redaction_id)
                     .await?;
-                // A later approval that names a different output than the one already
-                // bound is rejected under the lock: the quorum must endorse one
-                // redaction, so the approver either approves the bound one or reopens.
-                if outcome.rebind_rejected {
-                    return Err(ErrorKind::Conflict.with_message(
-                        "This review already has an approved redaction; approve that one or reopen the review to change it",
-                    ));
-                }
                 // Announce approval only when this call recorded a new approval that
                 // reached quorum. `recorded` guards the lost-race case: if a concurrent
                 // request-changes won between the unlocked pre-check and the row lock,
@@ -884,25 +834,6 @@ async fn review_document(conn: &mut PgConn, review: &WorkspaceReview) -> Result<
     conn.find_document_in_workspace(review.workspace_id, review.document_id)
         .await?
         .ok_or_else(|| Error::not_found(Resource::Document))
-}
-
-/// Requires the detection to exist in the workspace and to be of `document_id`
-/// (a review's subject is always its own document's detection).
-async fn ensure_detection_on(
-    conn: &mut PgConn,
-    workspace_id: Uuid,
-    detection_id: Uuid,
-    document_id: Uuid,
-) -> Result<()> {
-    let detection = conn
-        .find_workspace_detection_by_id(workspace_id, detection_id)
-        .await?
-        .ok_or_else(|| Error::not_found(Resource::Detection))?;
-    if detection.input_document_id != document_id {
-        return Err(ErrorKind::BadRequest
-            .with_message("Detection is for a different document than this review"));
-    }
-    Ok(())
 }
 
 /// A review status transition driven by an explicit reviewer action.

@@ -70,3 +70,103 @@ async fn detection_create_declares_the_idempotency_key() {
     assert_eq!(header["schema"]["minLength"], 1);
     assert_eq!(header["schema"]["maxLength"], 255);
 }
+
+/// Operations whose body may be omitted document it as not required.
+#[tokio::test]
+async fn optional_request_bodies_are_not_required() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+
+    for path in [
+        "/workspaces/{workspaceId}/detections/{detectionId}/redactions",
+        "/workspaces/{workspaceId}/connections/{connectionId}/picker-token",
+        "/invites/code/{inviteCode}",
+    ] {
+        let body = &spec["paths"][path]["post"]["requestBody"];
+        assert!(body.is_object(), "{path} documents a request body");
+        assert!(
+            body.get("required")
+                .is_none_or(|required| required == false),
+            "{path} marks its optional body as required",
+        );
+    }
+}
+
+/// Schema bounds match what the server enforces, so a generated client rejects
+/// what the server would.
+#[tokio::test]
+async fn schema_bounds_match_the_server() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+    let schemas = &spec["components"]["schemas"];
+
+    let limit = spec["paths"]["/workspaces"]["get"]["parameters"]
+        .as_array()
+        .expect("the operation has parameters")
+        .iter()
+        .find(|p| p["name"] == "limit")
+        .expect("the limit parameter is declared");
+    assert_eq!(limit["schema"]["minimum"], 1);
+    assert_eq!(limit["schema"]["maximum"], 100);
+
+    let sources = schemas["CreateWorkspaceDetection"]["oneOf"]
+        .as_array()
+        .expect("detection sources are a oneOf");
+    for (source, field) in [(0, "policyIds"), (1, "labels")] {
+        let list = &sources[source]["properties"][field];
+        assert_eq!(list["minItems"], 1, "{field} minItems");
+        assert_eq!(list["maxItems"], 128, "{field} maxItems");
+    }
+
+    assert_eq!(
+        schemas["RedactionKey"]["pattern"],
+        "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
+    );
+}
+
+/// The invite-code preview needs a signed-in caller, so it declares the bearer
+/// scheme.
+#[tokio::test]
+async fn invite_preview_declares_bearer_auth() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+
+    let security = &spec["paths"]["/invites/code/{inviteCode}"]["get"]["security"];
+    assert!(
+        security
+            .as_array()
+            .is_some_and(|requirements| requirements.iter().any(|r| r.get("BearerAuth").is_some())),
+        "the preview declares BearerAuth, got {security}",
+    );
+}
+
+/// An approval names the redaction it endorses, and a review no longer carries a
+/// re-pointable detection.
+#[tokio::test]
+async fn review_approvals_are_bound_to_a_redaction() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+    let schemas = &spec["components"]["schemas"];
+
+    let required = schemas["ApproveWorkspaceReview"]["required"]
+        .as_array()
+        .expect("the approve body declares required fields");
+    assert!(required.iter().any(|field| field == "redactionId"));
+
+    let review = &schemas["WorkspaceReview"]["properties"];
+    assert!(
+        review.get("approvals").is_some(),
+        "reviews expose approvals"
+    );
+    assert!(
+        review.get("detectionId").is_none(),
+        "reviews no longer carry a detection pointer"
+    );
+
+    assert!(
+        spec["paths"]
+            .get("/workspaces/{workspaceId}/reviews/{reviewId}/detections/{detectionId}")
+            .is_none(),
+        "the re-pointing route is gone"
+    );
+}

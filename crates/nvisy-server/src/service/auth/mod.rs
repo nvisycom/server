@@ -1,5 +1,5 @@
 //! Authentication subsystem: sign-in flows, session-token issuance and keys,
-//! password handling, OIDC, and OIDC account provisioning.
+//! password handling, OIDC, OIDC account provisioning, and the sign-up policy.
 
 mod account_provisioner;
 mod auth_flow;
@@ -7,6 +7,7 @@ mod auth_issuer;
 mod auth_keys;
 mod oidc;
 mod password;
+mod signup;
 
 pub use account_provisioner::AccountProvisioner;
 pub use auth_flow::SignInService;
@@ -18,3 +19,4 @@ pub use oidc::{
 };
 pub(crate) use oidc::{OidcStateBucket, ReauthProofBucket};
 pub use password::PasswordService;
+pub use signup::SignupConfig;

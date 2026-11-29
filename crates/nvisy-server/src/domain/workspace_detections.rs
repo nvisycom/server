@@ -36,7 +36,7 @@ use crate::domain::output::{CreatedDetection, FoundDetection};
 use crate::domain::workspace_policies::resolve_derived_policy;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
-use crate::service::{ArtifactReader, DetectionQueue, EngineService, event};
+use crate::service::{ArtifactReader, DetectionQueue, event};
 use crate::worker::detection::DetectionJob;
 
 /// Tracing target for detection domain operations.
@@ -71,7 +71,7 @@ enum CommitPolicies {
 ///
 /// Holds the Postgres client (acquiring its own connection per call), the detection
 /// queue (to broadcast the initial status and wake the outbox drainer after a create
-/// commits), and the blob reader + engine (to load a detection's base analysis when
+/// commits), and the blob reader (to load a detection's base analysis when
 /// validating reviewer edits against it). Resolved per request from [`ServiceState`].
 ///
 /// [`ServiceState`]: crate::service::ServiceState
@@ -80,36 +80,26 @@ pub struct WorkspaceDetectionService {
     postgres: PgClient,
     detection: DetectionQueue,
     reader: ArtifactReader,
-    engine: EngineService,
 }
 
 impl WorkspaceDetectionService {
     /// Creates a [`WorkspaceDetectionService`] over its clients.
     #[must_use]
-    pub fn new(
-        postgres: PgClient,
-        detection: DetectionQueue,
-        reader: ArtifactReader,
-        engine: EngineService,
-    ) -> Self {
+    pub fn new(postgres: PgClient, detection: DetectionQueue, reader: ArtifactReader) -> Self {
         Self {
             postgres,
             detection,
             reader,
-            engine,
         }
     }
 
-    /// Starts a detection for a document: validates the request synchronously,
-    /// snapshots the retention override from the request, and commits the detection
-    /// row, its start event, its review thread, and its analysis job in one
-    /// transaction, then broadcasts `Pending` and wakes the drainer.
-    ///
     /// Starts a detection over a document, against named policies or a label list.
     ///
     /// Validates the document and every named policy synchronously, or finds or
-    /// creates the derived policy for a label list, then commits and enqueues the
-    /// detection. An idempotency key that matches an existing detection replays it
+    /// creates the derived policy for a label list, and snapshots the retention
+    /// override from the request. Then commits the detection row, its start event,
+    /// and its analysis job in one transaction, broadcasts `Pending`, and wakes the
+    /// drainer. An idempotency key that matches an existing detection replays it
     /// instead of creating a new one.
     ///
     /// # Errors
@@ -306,9 +296,7 @@ impl WorkspaceDetectionService {
                 .resolve_audit_blob(&mut conn, &detection)
                 .await?
         };
-        self.reader
-            .load_audit(&self.engine, workspace_id, &blob)
-            .await
+        self.reader.load_audit(workspace_id, &blob).await
     }
 
     /// Loads a detection's enrichment intermediates (an image's OCR layout, an
@@ -334,9 +322,7 @@ impl WorkspaceDetectionService {
                 .resolve_intermediates_blob(&mut conn, &detection)
                 .await?
         };
-        self.reader
-            .load_intermediates(&self.engine, workspace_id, &blob)
-            .await
+        self.reader.load_intermediates(workspace_id, &blob).await
     }
 
     /// Persists a detection's accumulated reviewer edits (`edit_set`) under an
@@ -402,7 +388,7 @@ impl WorkspaceDetectionService {
 
     /// Loads a detection's base analysis (its [`Audit`]), for validating reviewer
     /// edits against its report. Resolves the audit blob under a short-lived
-    /// connection, then decodes it with the engine (no connection held across the
+    /// connection, then restores it from storage (no connection held across the
     /// object-store round-trip).
     ///
     /// [`Audit`]: elide_pipeline::Audit
@@ -422,9 +408,7 @@ impl WorkspaceDetectionService {
             let mut conn = self.postgres.get_connection().await?;
             self.reader.resolve_audit_blob(&mut conn, detection).await?
         };
-        self.reader
-            .load_audit(self.engine.engine(), workspace_id, &audit_blob)
-            .await
+        self.reader.load_audit(workspace_id, &audit_blob).await
     }
 
     /// Loads the exact policy definitions a detection was analyzed with, from the

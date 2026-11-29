@@ -4,8 +4,7 @@
 //! Stored fields get their `FromRef` from the `#[derive(FromRef)]` on
 //! [`ServiceState`] (each is a field clone). This module covers the rest:
 //! - ambient clients cloned out of the shared [`Infra`] ([`impl_di_infra`]);
-//! - stateless services composed from `Infra` ([`impl_di_compose`]) or holding
-//!   nothing ([`impl_di_unit`]);
+//! - stateless services composed from `Infra` ([`impl_di_compose`]);
 //! - per-resource domain services built over the pooled client
 //!   ([`impl_di_domain`] for the Postgres-only ones, [`impl_di_new`] for those
 //!   that also hold one or two extra handles);
@@ -46,20 +45,6 @@ macro_rules! impl_di_compose {
             fn from_ref(state: &ServiceState) -> Self {
                 let ctor: fn(Infra) -> $t = $ctor;
                 ctor(state.infra.clone())
-            }
-        }
-    )+};
-}
-
-/// Derives [`FromRef`] for a stateless unit service that holds nothing and
-/// operates entirely on the connection passed to each method.
-///
-/// [`FromRef`]: axum::extract::FromRef
-macro_rules! impl_di_unit {
-    ($($t:ident),+ $(,)?) => {$(
-        impl FromRef<ServiceState> for $t {
-            fn from_ref(_state: &ServiceState) -> Self {
-                $t
             }
         }
     )+};
@@ -115,10 +100,6 @@ impl_di_compose!(
     WebhookEmitter => WebhookEmitter::new,
     NotificationEmitter => NotificationEmitter::new,
 );
-
-// Stateless unit services, holding nothing and acting on the connection passed to
-// each method:
-impl_di_unit!(AccountProvisioner);
 
 // Per-resource domain services built over the Postgres client alone:
 impl_di_domain!(
@@ -176,11 +157,11 @@ impl_di_new! {
     // undecodable format).
     DocumentStager => |state| state.infra.blobs.clone(), state.crypto.clone(), state.engine.clone();
     // The detection queue (broadcast status and wake the drainer after a create),
-    // plus the blob reader + engine (load a detection's base analysis to validate
-    // reviewer edits against it before storing them).
+    // plus the blob reader (load a detection's base analysis to validate reviewer
+    // edits against it before storing them).
     crate::domain::WorkspaceDetectionService =>
         |state| state.infra.postgres.clone(), DetectionQueue::from_ref(state),
-        ArtifactReader::from_ref(state), state.engine.clone();
+        ArtifactReader::from_ref(state);
     // The detection service (find a detection, resolve its pinned policies), the
     // blob reader/writer (load the analysis, stage the outputs), and the engine.
     crate::domain::WorkspaceRedactionService =>
@@ -202,7 +183,7 @@ impl FromRef<ServiceState> for OidcService {
             state.infra.postgres.clone(),
             state.infra.nats.clone(),
             AuthIssuer::from_ref(state),
-            AccountProvisioner,
+            AccountProvisioner::new(state.signup),
         )
     }
 }

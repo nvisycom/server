@@ -23,7 +23,7 @@ use nvisy_postgres::{AsyncConnection, Error as PgError, PgClient};
 use crate::extract::SecurityContext;
 use crate::handler::request::{Login, Signup};
 use crate::response::{ErrorKind, Result};
-use crate::service::{AccountProvisioner, AuthIssuer, PasswordService};
+use crate::service::{AccountProvisioner, AuthIssuer, PasswordService, SignupConfig};
 
 /// Tracing target for authentication-flow operations.
 const TRACING_TARGET: &str = "nvisy_server::service::auth_flow";
@@ -34,7 +34,8 @@ const TRACING_TARGET_CLEANUP: &str = "nvisy_server::service::auth_flow::cleanup"
 /// Orchestrates password login, signup, and logout.
 ///
 /// Holds the Postgres client (own-connection-per-call), the password service (to
-/// strength-check, hash, and verify), and the auth issuer (to mint the session).
+/// strength-check, hash, and verify), the auth issuer (to mint the session), and
+/// the sign-up policy.
 /// Resolved per request from [`ServiceState`].
 ///
 /// [`ServiceState`]: crate::service::ServiceState
@@ -43,16 +44,23 @@ pub struct SignInService {
     postgres: PgClient,
     password: PasswordService,
     issuer: AuthIssuer,
+    signup: SignupConfig,
 }
 
 impl SignInService {
     /// Creates a [`SignInService`] over its clients.
     #[must_use]
-    pub fn new(postgres: PgClient, password: PasswordService, issuer: AuthIssuer) -> Self {
+    pub fn new(
+        postgres: PgClient,
+        password: PasswordService,
+        issuer: AuthIssuer,
+        signup: SignupConfig,
+    ) -> Self {
         Self {
             postgres,
             password,
             issuer,
+            signup,
         }
     }
 
@@ -129,6 +137,7 @@ impl SignInService {
     ///
     /// # Errors
     ///
+    /// - `Forbidden` if sign-up is disabled.
     /// - A password-strength error if the password fails the policy check (see
     ///   [`PasswordService::validate_and_hash`]).
     /// - `Conflict` if the email or username is already in use.
@@ -137,6 +146,8 @@ impl SignInService {
     ///
     /// [`PasswordService::validate_and_hash`]: crate::service::PasswordService::validate_and_hash
     pub async fn signup(&self, request: Signup, security: SecurityContext) -> Result<String> {
+        self.signup.ensure_enabled()?;
+
         // Strength-check and hash before touching the database; bind the check to
         // the account's own fields so a password derived from the username/email is
         // rejected.
@@ -233,9 +244,7 @@ impl SignInService {
                 .with_message("Desktop tokens can only be minted from a browser session"));
         }
 
-        let account = AccountProvisioner
-            .load_active(&mut conn, account_id)
-            .await?;
+        let account = AccountProvisioner::load_active(&mut conn, account_id).await?;
         AccountProvisioner::ensure_can_sign_in(&account)?;
         self.issuer
             .issue_app_token(&mut conn, &account, security)

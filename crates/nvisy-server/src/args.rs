@@ -21,7 +21,7 @@ use crate::middleware::UploadConfig;
 use crate::response::CookieConfig;
 use crate::service::{
     AuthKeysConfig, CryptoConfig, EngineConfig, FileConnectorsConfig, HealthConfig,
-    IntegrationConfig, OidcConfig, S3Config,
+    IntegrationConfig, OidcConfig, S3Config, SignupConfig,
 };
 use crate::worker::purge::PurgeConfig;
 
@@ -30,7 +30,7 @@ pub(crate) const TRACING_TARGET_CONFIG: &str = "nvisy_server::args";
 
 /// Every external-service and resource config [`ServiceState`] is built from.
 ///
-/// Grouped so a binary flattens one struct rather than the ten configs it wraps;
+/// Grouped so a binary flattens one struct rather than every config it wraps;
 /// [`ServiceState::from_config`] consumes it. The `clap::Args` derive is gated on
 /// the `cli` feature.
 ///
@@ -100,6 +100,10 @@ pub struct ServiceArgs {
     /// Session-cookie policy (the `Secure` attribute) for browser clients.
     #[cfg_attr(feature = "cli", clap(flatten, next_help_heading = "Session cookies"))]
     pub cookie: CookieConfig,
+
+    /// Sign-up policy (whether new accounts can be created).
+    #[cfg_attr(feature = "cli", clap(flatten, next_help_heading = "Sign-up"))]
+    pub signup: SignupConfig,
 }
 
 impl ServiceArgs {

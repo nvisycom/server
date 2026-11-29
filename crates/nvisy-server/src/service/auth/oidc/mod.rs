@@ -700,7 +700,7 @@ impl OidcService {
                 // A suspended or deleted account must not add a credential, so gate
                 // its status before linking — mirroring the sign-in path.
                 AccountProvisioner::ensure_can_sign_in(
-                    &self.provisioner.load_active(&mut conn, account_id).await?,
+                    &AccountProvisioner::load_active(&mut conn, account_id).await?,
                 )?;
                 self.provisioner
                     .link(&mut conn, account_id, flow.provider, identity)
@@ -712,7 +712,7 @@ impl OidcService {
                 // would gate a later credential-adding action anyway), so refuse it
                 // up front.
                 AccountProvisioner::ensure_can_sign_in(
-                    &self.provisioner.load_active(&mut conn, account_id).await?,
+                    &AccountProvisioner::load_active(&mut conn, account_id).await?,
                 )?;
 
                 // The verified identity must belong to the account being re-authed:

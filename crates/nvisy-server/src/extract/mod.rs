@@ -8,6 +8,7 @@
 mod auth;
 mod avatar_upload;
 mod idempotency_key;
+mod optional_body;
 mod reject;
 mod security_context;
 mod valid;
@@ -19,6 +20,7 @@ pub use crate::extract::auth::{
 };
 pub use crate::extract::avatar_upload::AvatarUpload;
 pub use crate::extract::idempotency_key::IdempotencyKey;
+pub use crate::extract::optional_body::OptionalBody;
 pub use crate::extract::reject::{Json, Multipart, Path, Query};
 pub use crate::extract::security_context::SecurityContext;
 pub use crate::extract::valid::{ValidateJson, validators};

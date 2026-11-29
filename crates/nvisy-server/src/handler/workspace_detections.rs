@@ -23,7 +23,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::domain;
-use crate::extract::{Authorized, IdempotencyKey, Json, Path, Query, ValidateJson, markers};
+use crate::extract::{
+    Authorized, IdempotencyKey, Json, OptionalBody, Path, Query, ValidateJson, markers,
+};
 use crate::handler::request::{
     CreateWorkspaceDetection, CursorPagination, EditWorkspaceDetection, RedactWorkspaceDetection,
     WorkspaceDetectionPathParams, WorkspaceDetectionsQuery,
@@ -338,7 +340,7 @@ async fn redact_detection(
     State(redactions): State<domain::WorkspaceRedactionService>,
     authz: Authorized<markers::RunRedactions>,
     Path(path_params): Path<WorkspaceDetectionPathParams>,
-    request: Option<ValidateJson<RedactWorkspaceDetection>>,
+    OptionalBody(request): OptionalBody<ValidateJson<RedactWorkspaceDetection>>,
 ) -> Result<(StatusCode, Json<WorkspaceRedactionResult>)> {
     tracing::debug!(target: TRACING_TARGET, "Redacting detection");
 

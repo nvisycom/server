@@ -24,7 +24,7 @@ use crate::handler::response::{
     AuthCapabilities, ConnectorCapabilities, FileProviders, FormatCapabilities,
     InferenceCapabilities, RecognizerCatalog, SupportedFormat,
 };
-use crate::service::{EngineService, OidcService, ServiceState, format_modality};
+use crate::service::{EngineService, OidcService, ServiceState, SignupConfig, format_modality};
 
 /// Lists the deployment's supported labels (the built-in taxonomy).
 async fn list_labels(_: AuthState) -> Json<LabelCatalog> {
@@ -134,20 +134,28 @@ fn list_formats_docs(op: TransformOperation) -> TransformOperation {
         .response::<200, Json<FormatCapabilities>>()
 }
 
-/// Reports the deployment's available sign-in methods.
-async fn list_auth(State(oidc): State<OidcService>) -> Json<AuthCapabilities> {
+/// Reports the deployment's available sign-in methods and whether sign-up is
+/// enabled.
+async fn list_auth(
+    State(oidc): State<OidcService>,
+    State(signup): State<SignupConfig>,
+) -> Json<AuthCapabilities> {
     // Password is always available; the configured OIDC providers follow.
     let mut methods = vec![IdentityProvider::Password];
     methods.extend(oidc.configured_providers());
-    Json(AuthCapabilities { methods })
+    Json(AuthCapabilities {
+        methods,
+        signup_enabled: signup.enabled,
+    })
 }
 
 fn list_auth_docs(op: TransformOperation) -> TransformOperation {
     op.summary("List sign-in methods")
         .description(
             "Returns the deployment's available sign-in methods: whether password sign-in is \
-             enabled and which OIDC providers are configured. Unauthenticated, so a login screen \
-             can render the right buttons before anyone signs in.",
+             enabled and which OIDC providers are configured, and whether new accounts can be \
+             created (`signupEnabled`). Unauthenticated, so a login screen can render the right \
+             buttons, and hide sign-up when it is disabled, before anyone signs in.",
         )
         .response::<200, Json<AuthCapabilities>>()
 }

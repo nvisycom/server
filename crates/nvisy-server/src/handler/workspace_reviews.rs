@@ -1,13 +1,13 @@
 //! Review handlers: opening reviews, the review queue, a document's reviews, the
-//! discussion (comments), the interleaved timeline, pointing at the detection under
-//! review, and the review transitions (rename, delete, submit, request-changes,
-//! approve, reopen, assign). A thin HTTP layer over [`WorkspaceReviewService`].
+//! discussion (comments), the interleaved timeline, and the review transitions
+//! (rename, delete, submit, request-changes, approve, reopen, assign). A thin HTTP
+//! layer over [`WorkspaceReviewService`].
 //!
 //! A review is a named discussion on a document with an explicit approval lifecycle
 //! (0..N per document, concurrent per audience), opened explicitly by a reviewer. It is
-//! anchored to its document and points at the detection it reviews and the redaction
-//! it approves. Viewing and reads (`ViewReviews`); opening, commenting, pointing,
-//! and the approval transitions (`Review`); renaming and deleting (`ManageReviews`);
+//! anchored to its document; each approval names the redaction it endorses, and the
+//! redaction a quorum approved is its output. Viewing and reads (`ViewReviews`);
+//! opening, commenting, and the approval transitions (`Review`); renaming and deleting (`ManageReviews`);
 //! assigning (`AssignReviews`).
 
 use aide::axum::ApiRouter;
@@ -22,8 +22,7 @@ use crate::extract::{Authorized, Json, Path, Query, ValidateJson, markers};
 use crate::handler::request::{
     CreateWorkspaceComment, CreateWorkspaceReview, CursorPagination, RenameWorkspaceReview,
     UpdateWorkspaceComment, WorkspaceCommentPathParams, WorkspaceDocumentPathParams,
-    WorkspaceReviewAssigneePathParams, WorkspaceReviewDetectionPathParams,
-    WorkspaceReviewPathParams, WorkspaceReviewsQuery,
+    WorkspaceReviewAssigneePathParams, WorkspaceReviewPathParams, WorkspaceReviewsQuery,
 };
 use crate::handler::response::{
     AccountRef, WorkspaceComment, WorkspaceReview, WorkspaceReviewEntry, WorkspaceReviewEvent,
@@ -56,7 +55,6 @@ async fn open_review(
         .open(
             authz.origin(),
             path_params.document_id,
-            request.detection_id.map(|id| id.as_uuid()),
             request.display_name,
         )
         .await?;
@@ -365,7 +363,7 @@ fn list_review_timeline_docs(op: TransformOperation) -> TransformOperation {
     op.summary("List a review's timeline")
         .description(
             "Returns the review's timeline — comments and lifecycle events (opened, \
-             renamed, redetected, assigned, unassigned, submitted, changes \
+             renamed, assigned, unassigned, submitted, changes \
              requested, approved, reopened) interleaved, oldest first, with cursor \
              pagination. Requires ViewReviews.",
         )
@@ -408,54 +406,11 @@ async fn list_review_events(
 fn list_review_events_docs(op: TransformOperation) -> TransformOperation {
     op.summary("List a review's events")
         .description(
-            "Returns a review's activity events only (re-detection, assignment, \
+            "Returns a review's activity events only (assignment, \
              submission, change requests, approvals, reopen), oldest first. Requires \
              ViewReviews.",
         )
         .response::<200, Json<WorkspaceReviewTimelinePage>>()
-}
-
-/// Points a review at the detection it is currently reviewing. Idempotent. Used on
-/// open and when the document is re-detected. Requires `Review`.
-#[tracing::instrument(
-    skip_all,
-    fields(
-        review_id = %path_params.review_id,
-        detection_id = %path_params.detection_id,
-    )
-)]
-async fn point_detection(
-    State(reviews): State<domain::WorkspaceReviewService>,
-    authz: Authorized<markers::Review>,
-    Path(path_params): Path<WorkspaceReviewDetectionPathParams>,
-) -> Result<Json<WorkspaceReview>> {
-    tracing::debug!(target: TRACING_TARGET, "Pointing review at detection");
-
-    let workspace = &authz.workspace;
-    let review = reviews
-        .point_detection(
-            workspace.id,
-            path_params.review_id,
-            path_params.detection_id.as_uuid(),
-            authz.account_id,
-        )
-        .await?;
-
-    let response = review_details_response(review);
-
-    Ok(Json(response))
-}
-
-fn point_detection_docs(op: TransformOperation) -> TransformOperation {
-    op.summary("Point a review at a detection")
-        .description(
-            "Points a review at the detection it is currently reviewing (idempotent). \
-             Re-detecting a document repoints the review. Moving an `approved` or \
-             `partially_approved` review to a different detection clears its approvals \
-             and approved redaction and returns it to `in_review`, since they endorsed \
-             the previous detection's output. Requires Review.",
-        )
-        .response::<200, Json<WorkspaceReview>>()
 }
 
 /// Submits a review for review (from `draft` or `changes_requested`), moving it to `in_review`. Requires
@@ -547,7 +502,7 @@ async fn approve_review(
         .approve(
             authz.origin(),
             path_params.review_id,
-            request.redaction_id.map(|id| id.as_uuid()),
+            request.redaction_id.as_uuid(),
         )
         .await?;
 
@@ -559,13 +514,19 @@ async fn approve_review(
 fn approve_review_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Approve a review")
         .description(
-            "Records the caller's approval and, optionally, the approved output \
-             redaction. The review reaches `approved` once the workspace's required \
-             approvals are in, otherwise `partially_approved`. 409 unless it is \
-             awaiting a decision; 403 if the author approves their own review where \
-             the workspace forbids it. Requires Review.",
+            "Records the caller's approval of one redaction of the review's document \
+             (`redactionId`), the exact output they reviewed. The review reaches \
+             `approved`, with that redaction as its output, once the workspace's \
+             required number of assignees approve the same redaction; until then it is \
+             `partially_approved`. A reviewer holds one approval, so approving another \
+             redaction moves theirs. 409 unless the review is awaiting a decision; 403 \
+             unless the caller is an assignee, or if the author approves their own \
+             review where the workspace forbids it; 400 if the redaction is of another \
+             document. Requires Review.",
         )
         .response::<200, Json<WorkspaceReview>>()
+        .response::<400, Json<ErrorResponse>>()
+        .response::<403, Json<ErrorResponse>>()
         .response::<409, Json<ErrorResponse>>()
 }
 
@@ -688,7 +649,12 @@ fn review_details_response(details: ReviewDetails) -> WorkspaceReview {
         .into_iter()
         .map(AccountRef::from)
         .collect();
-    WorkspaceReview::from_model(&details.item, details.author.into(), assignees)
+    WorkspaceReview::from_model(
+        &details.item,
+        details.author.into(),
+        assignees,
+        &details.approvals,
+    )
 }
 
 /// Returns an [`ApiRouter`] with the review routes.
@@ -748,10 +714,6 @@ pub fn routes() -> ApiRouter<ServiceState> {
             "/workspaces/{workspaceId}/reviews/{reviewId}/assignees/{accountId}",
             post_with(add_review_assignee, add_review_assignee_docs)
                 .delete_with(remove_review_assignee, remove_review_assignee_docs),
-        )
-        .api_route(
-            "/workspaces/{workspaceId}/reviews/{reviewId}/detections/{detectionId}",
-            post_with(point_detection, point_detection_docs),
         )
         .with_path_items(|item| item.tag("Reviews"))
 }

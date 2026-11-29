@@ -22,7 +22,7 @@ use crate::client::ObjectStoreClient;
 /// an S3 connection cannot carry Azure credentials. Each variant carries a
 /// shared optional `root_path` and a nested `credentials` object, giving a wire
 /// shape like
-/// `{ "provider": "s3", "rootPath": "in/", "credentials": { "bucket": "b", "accessKeyId": "..." } }`.
+/// `{ "provider": "s3", "rootPath": "in/", "credentials": { "bucket": "b", "accessKeyId": "...", "secretAccessKey": "..." } }`.
 ///
 /// Secrets are masked in [`Debug`]; serialization exists only to persist the
 /// config encrypted at rest, never to return it in API responses.

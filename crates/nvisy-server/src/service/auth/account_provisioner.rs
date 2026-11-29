@@ -14,7 +14,7 @@ use nvisy_postgres::{AsyncConnection, Error as PgError, PgConn};
 use uuid::Uuid;
 
 use crate::response::{Error, ErrorKind, Resource, Result};
-use crate::service::OidcIdentity;
+use crate::service::{OidcIdentity, SignupConfig};
 
 /// Tracing target for account provisioning.
 const TRACING_TARGET: &str = "nvisy_server::service::account_provisioner";
@@ -26,14 +26,21 @@ const MAX_USERNAME_ATTEMPTS: u32 = 100;
 
 /// Resolves, links, and provisions accounts for verified OIDC identities.
 ///
-/// Stateless: every method takes the connection to act on. Resolved per request
-/// from [`ServiceState`].
-///
-/// [`ServiceState`]: crate::service::ServiceState
-#[derive(Clone, Copy, Default)]
-pub struct AccountProvisioner;
+/// Holds only the deployment's [`SignupConfig`], which decides whether a new
+/// account may be provisioned; every method takes the connection to act on.
+#[derive(Clone, Copy)]
+pub struct AccountProvisioner {
+    signup: SignupConfig,
+}
 
 impl AccountProvisioner {
+    /// Creates a provisioner that provisions new accounts only when `signup`
+    /// allows it.
+    #[must_use]
+    pub fn new(signup: SignupConfig) -> Self {
+        Self { signup }
+    }
+
     /// Resolves the account for a verified OIDC identity, in order of preference:
     ///
     /// 1. **Returning user** — an identity already exists for this `(provider,
@@ -51,9 +58,9 @@ impl AccountProvisioner {
     ///
     /// # Errors
     ///
-    /// Rejects a missing email, an unverified email on a link/provision, or a
-    /// provider slot already taken on the matched account; propagates database
-    /// errors.
+    /// Rejects a missing email, an unverified email on a link/provision, a
+    /// provider slot already taken on the matched account, or a provision while
+    /// sign-up is disabled (`Forbidden`); propagates database errors.
     pub async fn resolve(
         &self,
         conn: &mut PgConn,
@@ -129,8 +136,10 @@ impl AccountProvisioner {
         }
 
         // 3. Provision a new account and its OIDC identity together, so an account
-        // never exists without a way to authenticate.
-        //
+        // never exists without a way to authenticate. This creates an account, so
+        // it needs sign-up enabled.
+        self.signup.ensure_enabled()?;
+
         // Only provision on a verified email: the address becomes the new account's
         // primary (and its future match key for step 2), so an unverified one could
         // seed an account under an address the signer does not control.
@@ -205,7 +214,7 @@ impl AccountProvisioner {
         {
             if existing.account_id == account_id {
                 // Already linked to this account: nothing to do.
-                return self.load_active(conn, account_id).await;
+                return Self::load_active(conn, account_id).await;
             }
             tracing::warn!(
                 target: TRACING_TARGET,
@@ -229,7 +238,7 @@ impl AccountProvisioner {
             "Linked OIDC identity to the authenticated account",
         );
 
-        self.load_active(conn, account_id).await
+        Self::load_active(conn, account_id).await
     }
 
     /// Refuses a sign-in or credential change for a suspended or deleted account,
@@ -255,7 +264,7 @@ impl AccountProvisioner {
     /// # Errors
     ///
     /// Returns not-found if no account has the id, or a database error.
-    pub async fn load_active(&self, conn: &mut PgConn, account_id: Uuid) -> Result<Account> {
+    pub async fn load_active(conn: &mut PgConn, account_id: Uuid) -> Result<Account> {
         conn.find_account_by_id(account_id)
             .await?
             .ok_or_else(|| Error::not_found(Resource::Account))

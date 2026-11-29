@@ -12,8 +12,8 @@ use axum::http::StatusCode;
 
 use crate::domain;
 use crate::extract::{
-    AuthState, Authorized, Json, Path, Query, SecurityContext, ValidateJson, WorkspaceContext,
-    markers,
+    AuthState, Authorized, Json, OptionalBody, Path, Query, SecurityContext, ValidateJson,
+    WorkspaceContext, markers,
 };
 use crate::handler::request::{
     CreateWorkspaceInvite, CursorPagination, GenerateWorkspaceInviteCode, InviteCodePathParams,
@@ -241,6 +241,7 @@ fn generate_invite_code_docs(op: TransformOperation) -> TransformOperation {
 #[tracing::instrument(skip_all)]
 async fn preview_invite_code(
     State(invites): State<domain::WorkspaceInviteService>,
+    _: AuthState,
     Path(path_params): Path<InviteCodePathParams>,
 ) -> Result<Json<InvitePreview>> {
     tracing::debug!(target: TRACING_TARGET, "Previewing invite code");
@@ -272,7 +273,7 @@ async fn reply_to_invite_code(
     auth_state: AuthState,
     security: SecurityContext,
     Path(path_params): Path<InviteCodePathParams>,
-    request: Option<Json<ReplyWorkspaceInvite>>,
+    OptionalBody(request): OptionalBody<Json<ReplyWorkspaceInvite>>,
 ) -> Result<(StatusCode, Json<Option<WorkspaceMember>>)> {
     let accept = request.is_none_or(|Json(r)| r.accept_invite);
 

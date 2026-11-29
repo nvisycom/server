@@ -7,17 +7,13 @@ db_enum! {
     ///
     /// Corresponds to the `REVIEW_EVENT_KIND` `PostgreSQL` enum. A review's stream
     /// interleaves comments (messages) with these events: the lifecycle (opened,
-    /// renamed, submitted, changes requested, approved, reopened), re-detection, and
-    /// assignment changes.
+    /// renamed, submitted, changes requested, approved, reopened) and assignment
+    /// changes.
     pub enum ReviewEventKind = "crate::schema::sql_types::ReviewEventKind" {
-        /// The review was opened. Its target carries the initial detection id, when
-        /// the review was opened against one.
+        /// The review was opened.
         Opened = "review.opened",
         /// The review's display name was changed.
         Renamed = "review.renamed",
-        /// The review was repointed at a newer detection (the document was
-        /// re-detected). Its target carries the new detection id.
-        Redetected = "review.redetected",
         /// The review was assigned to a reviewer.
         Assigned = "review.assigned",
         /// A reviewer was unassigned.
@@ -26,8 +22,8 @@ db_enum! {
         Submitted = "review.submitted",
         /// A reviewer requested changes.
         ChangesRequested = "review.changes_requested",
-        /// A reviewer approved the review (quorum may require more approvals). Its
-        /// target carries the approved output redaction id, when one was named.
+        /// A reviewer approved one redaction of the review's document (quorum may
+        /// require more approvals of it). Its target carries that redaction id.
         Approved = "review.approved",
         /// An approved review was reopened (back to `in_review`).
         Reopened = "review.reopened",

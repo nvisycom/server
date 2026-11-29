@@ -3,11 +3,11 @@
 
 use jiff::Timestamp;
 use nvisy_postgres::model::{
-    WorkspaceReview as ReviewModel, WorkspaceReviewComment as CommentModel,
-    WorkspaceReviewEvent as ReviewEventModel,
+    WorkspaceReview as ReviewModel, WorkspaceReviewApproval as ApprovalModel,
+    WorkspaceReviewComment as CommentModel, WorkspaceReviewEvent as ReviewEventModel,
 };
 use nvisy_postgres::query::TimelineEntry;
-use nvisy_postgres::types::{DetectionId, RedactionId, ReviewEventKind, ReviewStatus};
+use nvisy_postgres::types::{RedactionId, ReviewEventKind, ReviewStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -16,9 +16,9 @@ use super::{AccountRef, Page};
 
 /// Response type for a review: a named discussion on a document with an explicit
 /// approval lifecycle (0..N per document, concurrent per audience), opened explicitly. It
-/// carries a `reviewStatus`, a `displayName`, its `assignees` (0..N reviewers), the
-/// `detectionId` it is currently reviewing, and the `redactionId` it approved, if any; its
-/// stream is a [`WorkspaceReviewEntry`] timeline.
+/// carries a `reviewStatus`, a `displayName`, its `assignees` (0..N reviewers), their
+/// `approvals` (each of one redaction), and the `redactionId` its quorum approved, if
+/// any; its stream is a [`WorkspaceReviewEntry`] timeline.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceReview {
@@ -26,12 +26,8 @@ pub struct WorkspaceReview {
     pub id: Uuid,
     /// Document under review.
     pub document_id: Uuid,
-    /// The detection the review is currently reviewing, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detection_id: Option<DetectionId>,
-    /// The redaction bound by an approval: the first approver to name one binds
-    /// it, so it may be present on a `partially_approved` review as well as an
-    /// `approved` one, and an approved review may have none.
+    /// The redaction the review's quorum approved: its output. Present exactly
+    /// when the review is `approved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redaction_id: Option<RedactionId>,
     /// The review's title.
@@ -42,33 +38,64 @@ pub struct WorkspaceReview {
     pub review_status: ReviewStatus,
     /// The reviewers assigned to this review (empty when unassigned).
     pub assignees: Vec<AccountRef>,
+    /// The assignees' current approvals, oldest first. Each names the redaction
+    /// it endorses; the review is approved once enough name the same one.
+    pub approvals: Vec<WorkspaceReviewApproval>,
     /// When the review was created.
     pub created_at: Timestamp,
     /// When the review was last updated.
     pub updated_at: Timestamp,
 }
 
+/// One assignee's approval of a redaction of the review's document.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReviewApproval {
+    /// The approving assignee.
+    pub account_id: Uuid,
+    /// The redaction this approval endorses.
+    pub redaction_id: RedactionId,
+    /// When the assignee approved it.
+    pub approved_at: Timestamp,
+}
+
+impl WorkspaceReviewApproval {
+    /// Creates an approval response from the database model.
+    #[must_use]
+    pub fn from_model(approval: &ApprovalModel) -> Self {
+        Self {
+            account_id: approval.account_id,
+            redaction_id: RedactionId::from_uuid(approval.redaction_id),
+            approved_at: approval.approved_at.into(),
+        }
+    }
+}
+
 /// Paginated response for reviews (the review queue, or a document's reviews).
 pub type WorkspaceReviewsPage = Page<WorkspaceReview>;
 
 impl WorkspaceReview {
-    /// Creates a review response from the database model, its author, and its
-    /// resolved assignee references (empty when unassigned).
+    /// Creates a review response from the database model, its author, its resolved
+    /// assignee references (empty when unassigned), and their approvals.
     #[must_use]
     pub fn from_model(
         review: &ReviewModel,
         author: AccountRef,
         assignees: Vec<AccountRef>,
+        approvals: &[ApprovalModel],
     ) -> Self {
         Self {
             id: review.id,
             document_id: review.document_id,
-            detection_id: review.detection_id.map(DetectionId::from_uuid),
             redaction_id: review.redaction_id.map(RedactionId::from_uuid),
             display_name: review.display_name.clone(),
             author,
             review_status: review.review_status,
             assignees,
+            approvals: approvals
+                .iter()
+                .map(WorkspaceReviewApproval::from_model)
+                .collect(),
             created_at: review.created_at.into(),
             updated_at: review.updated_at.into(),
         }
@@ -109,8 +136,8 @@ impl WorkspaceComment {
     }
 }
 
-/// One non-message entry in a review timeline (opened, renamed, redetected, an
-/// assignment change, submitted, changes requested, approved, or reopened).
+/// One non-message entry in a review timeline (opened, renamed, an assignment
+/// change, submitted, changes requested, approved, or reopened).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceReviewEvent {

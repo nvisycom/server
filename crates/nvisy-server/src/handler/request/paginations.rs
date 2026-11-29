@@ -22,6 +22,7 @@ const MAX_LIMIT: u32 = 100;
 pub struct CursorPagination {
     /// The maximum number of records to return (1-100, default: 20).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u32>,
 
     /// Cursor pointing to the last item of the previous page.

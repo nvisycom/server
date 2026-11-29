@@ -27,15 +27,16 @@ type HmacSha256 = Hmac<Sha256>;
 /// # Examples
 ///
 /// ```rust,ignore
+/// use nvisy_webhook::provider::{WebhookContext, WebhookPayload, WebhookRequest};
 /// use nvisy_webhook::reqwest::{ReqwestClient, ReqwestConfig};
-/// use nvisy_webhook::WebhookRequest;
 /// use url::Url;
 ///
 /// let config = ReqwestConfig::default();
 /// let client = ReqwestClient::new(&config);
 ///
 /// let url = Url::parse("https://example.com/webhook")?;
-/// let request = WebhookRequest::test(url, webhook_id, workspace_id);
+/// let payload = WebhookPayload::test(WebhookContext::test(webhook_id, workspace_id));
+/// let request = WebhookRequest::new(url, payload);
 /// let response = client.deliver(&request).await?;
 /// ```
 #[derive(Clone)]
@@ -147,9 +148,8 @@ impl WebhookProvider for ReqwestClient {
         // the cloud metadata endpoint, and so on).
         check_outbound(&request.url).await?;
 
-        // Create the payload from the request
-        let payload = request.to_payload();
-        let payload_bytes = serde_json::to_vec(&payload).map_err(|err| {
+        let payload = &request.payload;
+        let payload_bytes = serde_json::to_vec(payload).map_err(|err| {
             Error::internal("failed to serialize webhook payload").with_source(err)
         })?;
 
@@ -158,9 +158,9 @@ impl WebhookProvider for ReqwestClient {
             .http
             .post(request.url.as_str())
             .header("Content-Type", "application/json")
-            .header("X-Webhook-Event", &request.event)
+            .header("X-Webhook-Event", &payload.event)
             .header("X-Webhook-Timestamp", timestamp.to_string())
-            .header("X-Webhook-Request-Id", request.request_id.to_string());
+            .header("X-Webhook-Delivery-Id", payload.delivery_id.to_string());
 
         // Override timeout if the request specifies one
         if let Some(timeout) = request.timeout {
@@ -187,7 +187,7 @@ impl WebhookProvider for ReqwestClient {
         let http_response = http_request.body(payload_bytes).send().await?;
 
         let status_code = http_response.status().as_u16();
-        let response = WebhookResponse::new(request.request_id, status_code, started_at);
+        let response = WebhookResponse::new(payload.delivery_id, status_code, started_at);
 
         Ok(response)
     }
@@ -199,7 +199,7 @@ const RESERVED_HEADERS: [&str; 5] = [
     "content-type",
     "x-webhook-event",
     "x-webhook-timestamp",
-    "x-webhook-request-id",
+    "x-webhook-delivery-id",
     "x-webhook-signature",
 ];
 
@@ -245,7 +245,7 @@ mod tests {
         assert!(is_reserved_header("X-Webhook-Signature"));
         assert!(is_reserved_header("x-webhook-signature"));
         assert!(is_reserved_header("Content-Type"));
-        assert!(is_reserved_header("X-Webhook-Request-Id"));
+        assert!(is_reserved_header("X-Webhook-Delivery-Id"));
         assert!(!is_reserved_header("X-Custom-Header"));
         assert!(!is_reserved_header("Authorization"));
     }

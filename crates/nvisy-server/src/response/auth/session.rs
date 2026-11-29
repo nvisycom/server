@@ -49,7 +49,12 @@ pub struct CookieConfig {
     /// the browser will not store the cookie.
     #[cfg_attr(
         feature = "cli",
-        arg(long = "cookie-secure", env = "COOKIE_SECURE", default_value_t = true)
+        arg(
+            long = "cookie-secure",
+            env = "COOKIE_SECURE",
+            default_value_t = true,
+            action = clap::ArgAction::Set
+        )
     )]
     pub secure: bool,
 }

@@ -180,7 +180,7 @@ impl WorkspaceRedactionService {
         // detection analysis immutable and re-redactable.
         let mut reviewed = self
             .reader
-            .load_audit(&self.engine, workspace.id, &inputs.audit_blob)
+            .load_audit(workspace.id, &inputs.audit_blob)
             .await?;
 
         // Layer the detection's accumulated reviewer edits onto the working audit's
@@ -442,9 +442,7 @@ impl WorkspaceRedactionService {
                 .resolve_review_blob(&mut conn, &redaction)
                 .await?
         };
-        self.reader
-            .load_audit(&self.engine, workspace_id, &review_blob)
-            .await
+        self.reader.load_audit(workspace_id, &review_blob).await
     }
 }
 

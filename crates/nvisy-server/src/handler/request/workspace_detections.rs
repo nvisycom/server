@@ -52,6 +52,7 @@ pub enum DetectionSource {
     #[serde(rename_all = "camelCase")]
     Policies {
         /// The policies to run against.
+        #[schemars(length(min = 1, max = 128))]
         policy_ids: Vec<Uuid>,
     },
     /// Built-in labels to detect and remove (e.g. `person_name`,
@@ -60,6 +61,7 @@ pub enum DetectionSource {
     /// permission to run detections.
     Labels {
         /// The built-in labels to detect and remove.
+        #[schemars(length(min = 1, max = 128))]
         labels: Vec<String>,
     },
 }
