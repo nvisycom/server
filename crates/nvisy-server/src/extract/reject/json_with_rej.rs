@@ -105,7 +105,7 @@ impl From<JsonRejection> for Error {
                     ))
             }
             JsonRejection::MissingJsonContentType(_) => {
-                ErrorKind::BadRequest
+                ErrorKind::UnsupportedMediaType
                     .with_message("Invalid content type")
                     .with_context("Request must have Content-Type header set to 'application/json'. Include the header: Content-Type: application/json")
             }
@@ -207,10 +207,10 @@ mod tests {
             .unwrap();
         let extracted =
             <Json<Payload> as OptionalFromRequest<()>>::from_request(request, &()).await;
-        assert!(
-            extracted.is_err(),
-            "a present body needs its JSON content type"
-        );
+        let Err(error) = extracted else {
+            panic!("a present body needs its JSON content type");
+        };
+        assert_eq!(error.kind(), ErrorKind::UnsupportedMediaType);
 
         let empty = Request::builder().body(Body::empty()).unwrap();
         let extracted = <Json<Payload> as OptionalFromRequest<()>>::from_request(empty, &()).await;
