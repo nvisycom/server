@@ -21,8 +21,8 @@ const TRACING_TARGET: &str = "nvisy_server::worker";
 /// A background worker: runs until cancelled.
 ///
 /// Implementors run a loop that stops when the passed [`CancellationToken`] is
-/// cancelled and return once it has drained. The supervisor logs the start, the
-/// stop, and a returned error under [`NAME`](Worker::NAME).
+/// cancelled and return once it has drained. The supervisor logs the start and
+/// a returned error under [`NAME`](Worker::NAME); a clean stop is silent.
 pub trait Worker: Send + Sync + 'static {
     /// A short, stable label for this worker, used in supervision logs.
     const NAME: &'static str;
@@ -62,18 +62,13 @@ impl WorkerSet {
     }
 
     /// Spawns `worker` on the runtime, tied to this set's cancellation token, and
-    /// logs its start, stop, or failure.
+    /// logs its start or failure.
     pub fn spawn<W: Worker>(&mut self, worker: W) {
         let cancel = self.cancel.clone();
         let handle = tokio::spawn(async move {
             tracing::info!(target: TRACING_TARGET, worker = W::NAME, "Worker started");
-            match worker.run(cancel).await {
-                Ok(()) => {
-                    tracing::info!(target: TRACING_TARGET, worker = W::NAME, "Worker stopped");
-                }
-                Err(err) => {
-                    tracing::error!(target: TRACING_TARGET, worker = W::NAME, error = %err, "Worker failed");
-                }
+            if let Err(err) = worker.run(cancel).await {
+                tracing::error!(target: TRACING_TARGET, worker = W::NAME, error = %err, "Worker failed");
             }
         });
         self.handles.push((W::NAME, handle));
@@ -126,7 +121,9 @@ pub(crate) async fn every<F, Fut>(
 {
     let mut ticker = tokio::time::interval(interval);
     loop {
+        // Biased so a fired cancellation wins over a due tick or a stored wake.
         tokio::select! {
+            biased;
             () = cancel.cancelled() => break,
             _ = ticker.tick() => pass().await,
             () = async {
