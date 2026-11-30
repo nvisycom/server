@@ -125,7 +125,7 @@ rand = { version = "0.10.4", features = ["serde"] }
 diesel = { version = "2.4", features = [] }
 diesel_migrations = { version = "2.4", features = [] }
 diesel-async = { version = "0.10", features = [] }
-jiff-diesel = { version = "0.1.4", features = [] }
+jiff-diesel = { version = "1.0.0", features = [] }
 deadpool = { version = "0.13", features = [] }
 pgtrgm = { version = "0.5", features = [] }
 
