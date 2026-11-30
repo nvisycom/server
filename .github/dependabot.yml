@@ -17,6 +17,14 @@ updates:
       prefix-development: "chore(deps-dev)"
     rebase-strategy: "auto"
     versioning-strategy: "auto"
+    # Elide is bumped by hand: a new revision usually needs code changes, and
+    # elide-pipeline must move with the elide revision it was built against.
+    ignore:
+      - dependency-name: "elide"
+      - dependency-name: "elide-*"
+    # A dependency joins the first group it matches, so minor and patch updates
+    # land in rust-dependencies, and a major update joins the family it has to
+    # move with (crates that share a trait or type version across the family).
     groups:
       rust-dependencies:
         patterns:
@@ -24,6 +32,48 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      jiff:
+        patterns:
+          - "jiff"
+          - "jiff-diesel"
+        update-types:
+          - "major"
+      diesel:
+        patterns:
+          - "diesel"
+          - "diesel_migrations"
+          - "diesel-async"
+          - "deadpool"
+          - "pgtrgm"
+        update-types:
+          - "major"
+      axum:
+        patterns:
+          - "axum"
+          - "axum-*"
+          - "aide"
+          - "tower"
+          - "tower-http"
+          - "http"
+          - "http-body"
+        update-types:
+          - "major"
+      reqwest:
+        patterns:
+          - "reqwest"
+          - "reqwest-*"
+        update-types:
+          - "major"
+      crypto:
+        patterns:
+          - "sha2"
+          - "hmac"
+          - "hkdf"
+          - "chacha20poly1305"
+          - "aead-stream"
+          - "argon2"
+        update-types:
+          - "major"
 
   # Version updates for GitHub Actions
   - package-ecosystem: "github-actions"
