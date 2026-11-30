@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::extract::SecurityContext;
-use crate::response::Result;
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 
 /// Expiration options for API tokens.
 #[must_use]
@@ -76,7 +77,8 @@ impl TokenExpiration {
 #[garde(allow_unvalidated)]
 pub struct CreateAccountApiToken {
     /// Human-readable display name for the API token (1-100 characters).
-    #[garde(length(chars, min = 1, max = 100))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 100), pattern(NonBlank))]
     pub display_name: String,
 
     /// When the token expires.
@@ -91,30 +93,16 @@ impl CreateAccountApiToken {
     ///
     /// * `account_id` - The account this token belongs to.
     /// * `security` - The caller's request context (client IP and user agent).
-    ///
-    /// # Errors
-    ///
-    /// A 400 if the display name is empty or whitespace-only once trimmed.
-    pub fn into_model(
-        self,
-        account_id: Uuid,
-        security: SecurityContext,
-    ) -> Result<NewAccountApiToken> {
-        let sanitized_name = self.display_name.trim().to_string();
-        if sanitized_name.is_empty() {
-            return Err(crate::response::ErrorKind::BadRequest
-                .with_message("Token name cannot be empty or whitespace only"));
-        }
-
-        Ok(NewAccountApiToken {
+    pub fn into_model(self, account_id: Uuid, security: SecurityContext) -> NewAccountApiToken {
+        NewAccountApiToken {
             account_id,
-            display_name: sanitized_name,
+            display_name: self.display_name,
             ip_address: security.ip_address,
             user_agent: security.user_agent,
             session_type: Some(ApiTokenType::Api),
             is_remembered: Some(true),
             expired_at: self.expires_in.to_expiry_timestamp().map(Into::into),
-        })
+        }
     }
 }
 
@@ -124,6 +112,7 @@ impl CreateAccountApiToken {
 #[garde(allow_unvalidated)]
 pub struct UpdateAccountApiToken {
     /// Updated display name for the API token (1-100 characters).
-    #[garde(length(chars, min = 1, max = 100))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 1, max = 100), pattern(NonBlank))]
     pub display_name: Option<String>,
 }

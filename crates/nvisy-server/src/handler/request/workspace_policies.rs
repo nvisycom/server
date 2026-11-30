@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::domain::input::{
     CreatePolicyInput, PolicyBodyInput, PolicyDraftInput, UpdatePolicyInput,
 };
-use crate::extract::validators::validate_non_blank;
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 
 /// Query parameters for listing policies.
 ///
@@ -125,7 +126,8 @@ impl From<PolicyBody> for PolicyBodyInput {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspacePolicy {
     /// Optional display name override. Defaults to the policy's own name.
-    #[garde(length(chars, min = 1, max = 255))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// Optional description override. Defaults to the policy's own description.
     #[garde(length(chars, max = 4096))]
@@ -155,7 +157,8 @@ impl From<CreateWorkspacePolicy> for CreatePolicyInput {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspacePolicy {
     /// Human-readable policy display name.
-    #[garde(length(chars, min = 1, max = 255))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// Policy description.
     #[garde(inner(inner(length(chars, max = 4096))))]
@@ -183,7 +186,7 @@ impl From<UpdateWorkspacePolicy> for UpdatePolicyInput {
 #[serde(rename_all = "camelCase")]
 pub struct PromoteWorkspacePolicy {
     /// Human-readable display name for the promoted policy (1-255 characters).
-    #[schemars(pattern(r"\S"))]
-    #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: String,
 }

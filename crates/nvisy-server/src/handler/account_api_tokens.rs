@@ -35,7 +35,7 @@ async fn create_api_token(
 ) -> Result<(StatusCode, Json<AccountApiTokenWithJwt>)> {
     tracing::debug!(target: TRACING_TARGET, "Creating API token");
 
-    let new_token = request.into_model(auth_state.account_id, security)?;
+    let new_token = request.into_model(auth_state.account_id, security);
     let output::CreatedApiToken { token, jwt } =
         tokens.create(auth_state.account_id, new_token).await?;
 

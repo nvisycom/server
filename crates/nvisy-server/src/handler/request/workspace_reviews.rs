@@ -8,7 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::extract::validators::validate_non_blank;
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 
 /// Path parameters addressing one review by its id.
 #[must_use]
@@ -26,8 +27,8 @@ pub struct WorkspaceReviewPathParams {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceReview {
     /// The review's title (1-255 characters).
-    #[schemars(pattern(r"\S"))]
-    #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: String,
 }
 
@@ -49,11 +50,12 @@ pub struct ApproveWorkspaceReview {
 pub struct RenameWorkspaceReview {
     /// The new title (1-255 characters). Omitting the field leaves the current
     /// title unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    // schemars ignores `garde(inner(..))` on an `Option`, so restate the bounds for
-    // the generated schema; garde still enforces them at runtime.
-    #[garde(inner(length(chars, min = 1, max = 255), custom(validate_non_blank)))]
-    #[schemars(length(min = 1, max = 255), pattern(r"\S"))]
+    #[serde(
+        default,
+        deserialize_with = "trimmed_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: Option<String>,
 }
 
@@ -85,8 +87,8 @@ pub struct WorkspaceCommentPathParams {
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceComment {
     /// The comment text (1-10000 characters).
-    #[schemars(pattern(r"\S"))]
-    #[garde(length(chars, min = 1, max = 10_000), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 10_000), pattern(NonBlank))]
     pub body: String,
 }
 
@@ -96,8 +98,8 @@ pub struct CreateWorkspaceComment {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateWorkspaceComment {
     /// The new comment text (1-10000 characters).
-    #[schemars(pattern(r"\S"))]
-    #[garde(length(chars, min = 1, max = 10_000), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 10_000), pattern(NonBlank))]
     pub body: String,
 }
 

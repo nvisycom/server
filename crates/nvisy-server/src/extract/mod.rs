@@ -23,5 +23,5 @@ pub use crate::extract::idempotency_key::IdempotencyKey;
 pub use crate::extract::optional_body::OptionalBody;
 pub use crate::extract::reject::{Json, Multipart, Path, Query};
 pub use crate::extract::security_context::SecurityContext;
-pub use crate::extract::valid::{ValidateJson, validators};
+pub use crate::extract::valid::{ValidateJson, normalize, validators};
 pub use crate::extract::workspace_context::WorkspaceContext;

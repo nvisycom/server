@@ -5,6 +5,7 @@
 
 #![cfg(feature = "test_util")]
 
+use nvisy_server::extract::validators::NON_BLANK_PATTERN;
 use nvisy_server::test_util::TestApp;
 use serde_json::Value;
 
@@ -123,18 +124,22 @@ async fn schema_bounds_match_the_server() {
         "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
     );
 
-    // A blank title or comment is rejected, so the schema requires a
-    // non-whitespace character.
+    // A blank title or comment is rejected, so the schema requires a character
+    // outside the whitespace set the server trims.
     for (schema, field) in [
         ("CreateWorkspaceReview", "displayName"),
         ("RenameWorkspaceReview", "displayName"),
         ("CreateWorkspaceComment", "body"),
     ] {
         assert_eq!(
-            schemas[schema]["properties"][field]["pattern"], "\\S",
+            schemas[schema]["properties"][field]["pattern"], NON_BLANK_PATTERN,
             "{schema}.{field} pattern"
         );
     }
+
+    let rename = &schemas["RenameWorkspaceReview"]["properties"]["displayName"];
+    assert_eq!(rename["minLength"], 1);
+    assert_eq!(rename["maxLength"], 255);
 }
 
 /// Every operation declares a success response, so a generated client has a
