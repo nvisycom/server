@@ -601,18 +601,31 @@ async fn found_detection(
     workspace_id: Uuid,
     detection_id: Uuid,
 ) -> Result<FoundDetection> {
+    // One read-only snapshot, so a concurrent save cannot pair the row's
+    // `edit_set_rev` with decisions written after it: a client sending back what
+    // it read must not trip the revision guard.
     let found = conn
-        .find_detection_with_trigger(workspace_id, detection_id)
-        .await?
-        .ok_or_else(|| Error::not_found(Resource::Detection))?;
-    let documents = conn
-        .detection_document_names(workspace_id, &found.item)
+        .build_transaction()
+        .read_only()
+        .repeatable_read()
+        .run(async |conn| {
+            let Some(found) = conn
+                .find_detection_with_trigger(workspace_id, detection_id)
+                .await?
+            else {
+                return Ok::<_, nvisy_postgres::Error>(None);
+            };
+            let documents = conn
+                .detection_document_names(workspace_id, &found.item)
+                .await?;
+            let edits = conn.list_detection_edits(found.item.id).await?;
+            Ok(Some(FoundDetection {
+                detection: found.item,
+                trigger: found.account,
+                documents,
+                edits,
+            }))
+        })
         .await?;
-    let edits = conn.list_detection_edits(found.item.id).await?;
-    Ok(FoundDetection {
-        detection: found.item,
-        trigger: found.account,
-        documents,
-        edits,
-    })
+    found.ok_or_else(|| Error::not_found(Resource::Detection))
 }
