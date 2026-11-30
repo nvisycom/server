@@ -32,12 +32,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      jiff:
-        patterns:
-          - "jiff"
-          - "jiff-diesel"
-        update-types:
-          - "major"
+      # jiff-diesel ties jiff to diesel, so the two families share a group.
       diesel:
         patterns:
           - "diesel"
@@ -45,6 +40,8 @@ updates:
           - "diesel-async"
           - "deadpool"
           - "pgtrgm"
+          - "jiff"
+          - "jiff-diesel"
         update-types:
           - "major"
       axum:
