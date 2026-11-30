@@ -26,13 +26,18 @@ pub const DEFAULT_WINDOW_DAYS: i64 = 30;
 /// A `from`/`to` day range (inclusive), both optional. Flatten it into an
 /// endpoint's query struct with `#[serde(flatten)]`, or use it directly when the
 /// range is the only parameter.
+///
+/// Each endpoint documents what an absent bound means:
+/// [`resolve`](Self::resolve) fills defaults and caps the width, while
+/// [`resolve_optional_bounds`](Self::resolve_optional_bounds) leaves it unbounded.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DateWindow {
-    /// First day of the range (inclusive), `YYYY-MM-DD`. Defaults so the range
-    /// spans the last `DEFAULT_WINDOW_DAYS` days through `to`.
+    /// First day of the range (inclusive), `YYYY-MM-DD`. See the endpoint for
+    /// what an absent `from` means.
     pub from: Option<Date>,
-    /// Last day of the range (inclusive), `YYYY-MM-DD`. Defaults to today (UTC).
+    /// Last day of the range (inclusive), `YYYY-MM-DD`. See the endpoint for
+    /// what an absent `to` means.
     pub to: Option<Date>,
 }
 
