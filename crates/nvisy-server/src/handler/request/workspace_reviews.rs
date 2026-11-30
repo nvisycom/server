@@ -116,6 +116,10 @@ pub struct WorkspaceReviewsQuery {
     pub assignee: Option<Uuid>,
     /// Filter by review status.
     pub review_status: Option<ReviewStatus>,
+    /// Filter to the reviews awaiting this account's approval (account id): it
+    /// is assigned, the review is `in_review` or `partially_approved`, and it has
+    /// not approved yet.
+    pub awaiting_approval_by: Option<Uuid>,
 }
 
 impl WorkspaceReviewsQuery {
@@ -128,6 +132,7 @@ impl WorkspaceReviewsQuery {
             author_account_id: self.author,
             assignee_account_id: self.assignee,
             review_status: self.review_status,
+            awaiting_approval_by: self.awaiting_approval_by,
         }
     }
 }

@@ -333,8 +333,8 @@ impl WorkspaceReviewRepository for PgConnection {
     ) -> Result<CursorPage<ReviewDetails>> {
         use schema::workspace_reviews::{self, dsl};
 
-        // The assignee filter is a membership test against the link table, so it
-        // is applied as an EXISTS subquery rather than a join.
+        // The assignee and awaiting-approval filters are membership tests against
+        // the link tables, so they are applied as EXISTS subqueries, not joins.
         let scoped = || {
             let mut query = workspace_reviews::table
                 .filter(dsl::workspace_id.eq(workspace_id))
@@ -356,6 +356,26 @@ impl WorkspaceReviewRepository for PgConnection {
             }
             if let Some(review_status) = filter.review_status {
                 query = query.filter(dsl::review_status.eq(review_status));
+            }
+            if let Some(reviewer) = filter.awaiting_approval_by {
+                use schema::{
+                    workspace_review_approvals as wrp, workspace_review_assignees as wra,
+                };
+                query = query
+                    .filter(
+                        dsl::review_status
+                            .eq_any([ReviewStatus::InReview, ReviewStatus::PartiallyApproved]),
+                    )
+                    .filter(diesel::dsl::exists(
+                        wra::table
+                            .filter(wra::review_id.eq(dsl::id))
+                            .filter(wra::account_id.eq(reviewer)),
+                    ))
+                    .filter(diesel::dsl::not(diesel::dsl::exists(
+                        wrp::table
+                            .filter(wrp::review_id.eq(dsl::id))
+                            .filter(wrp::account_id.eq(reviewer)),
+                    )));
             }
             query
         };
@@ -1815,6 +1835,65 @@ mod tests {
         assert_eq!(queue.items.len(), 1);
         assert_eq!(queue.items[0].item.id, a.id);
         assert_eq!(queue.items[0].assignees.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_filters_to_reviews_awaiting_an_approval() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let me = seeded.account_id;
+        let bob = {
+            let mut conn = db.client.get_connection().await?;
+            conn.create_account(NewAccount::test()).await?.id
+        };
+        let mut conn = db.client.get_connection().await?;
+        let open = async |conn: &mut PgConn| {
+            conn.create_review(NewWorkspaceReview::test(
+                seeded.workspace_id,
+                seeded.document_id,
+                me,
+            ))
+            .await
+        };
+
+        // Awaiting me: assigned, submitted, and only bob has approved.
+        let waiting = open(&mut conn).await?;
+        conn.add_assignee(waiting.id, me, me).await?;
+        conn.add_assignee(waiting.id, bob, me).await?;
+        conn.submit_review(waiting.id, me).await?;
+        conn.approve_review(waiting.id, bob, 2, fixture.redaction_id)
+            .await?;
+
+        // Not awaiting me: I already approved it.
+        let approved = open(&mut conn).await?;
+        conn.add_assignee(approved.id, me, me).await?;
+        conn.submit_review(approved.id, me).await?;
+        conn.approve_review(approved.id, me, 2, fixture.redaction_id)
+            .await?;
+
+        // Not awaiting me: still a draft.
+        let draft = open(&mut conn).await?;
+        conn.add_assignee(draft.id, me, me).await?;
+
+        // Not awaiting me: submitted, but assigned to bob only.
+        let elsewhere = open(&mut conn).await?;
+        conn.add_assignee(elsewhere.id, bob, me).await?;
+        conn.submit_review(elsewhere.id, me).await?;
+
+        let queue = conn
+            .cursor_list_reviews(
+                seeded.workspace_id,
+                CursorPagination::new(50),
+                &DocumentReviewFilter {
+                    awaiting_approval_by: Some(me),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let ids: Vec<_> = queue.items.iter().map(|row| row.item.id).collect();
+        assert_eq!(ids, vec![waiting.id]);
         Ok(())
     }
 
