@@ -7,7 +7,7 @@ db_enum! {
     ///
     /// Corresponds to the `API_TOKEN_TYPE` `PostgreSQL` enum and categorizes tokens
     /// by the client type they authenticate.
-    pub enum ApiTokenType: Default = Web, "crate::schema::sql_types::ApiTokenType" {
+    pub enum ApiTokenType: Default = Web {
         /// Web browser token (desktop or mobile browser).
         Web = "web",
         /// API client token (programmatic access).

@@ -10,7 +10,7 @@ db_enum! {
     /// the provider's subject claim.
     ///
     /// [`Password`]: Self::Password
-    pub enum IdentityProvider: Default = Password, "crate::schema::sql_types::IdentityProvider" {
+    pub enum IdentityProvider: Default = Password {
         /// Local password, stored as an Argon2 hash.
         Password = "password",
         /// Google (OIDC).

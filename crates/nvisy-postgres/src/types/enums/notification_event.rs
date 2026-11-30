@@ -11,7 +11,7 @@ db_enum! {
     /// channels share.
     ///
     /// [`WebhookEvent`]: super::WebhookEvent
-    pub enum NotificationEvent = "crate::schema::sql_types::NotificationEvent" {
+    pub enum NotificationEvent {
         /// A new member joined a workspace.
         MemberJoined = "member.joined",
         /// A connection sync completed.

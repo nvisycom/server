@@ -8,7 +8,7 @@ db_enum! {
     /// Corresponds to the `OUTBOX_STATUS` `PostgreSQL` enum. A row is `Pending`
     /// until the drainer durably projects it (`Processed`) or gives up on it after
     /// too many failed attempts (`Failed`, i.e. dead-lettered).
-    pub enum OutboxStatus: Default = Pending, "crate::schema::sql_types::OutboxStatus" {
+    pub enum OutboxStatus: Default = Pending {
         /// Awaiting projection, or deferred for a later retry.
         Pending = "pending",
         /// Durably projected to its sinks.

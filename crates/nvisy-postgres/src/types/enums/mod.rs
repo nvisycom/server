@@ -58,23 +58,26 @@ pub use workspace_role::WorkspaceRole;
 
 /// Defines a `PostgreSQL`-backed enum whose wire form is written once per variant.
 ///
-/// A `DbEnum` needs the same string in three places per variant — `db_rename`
-/// (the Postgres label), `serde(rename)` (the JSON tag), and `strum(serialize)`
-/// (the `Display`/`FromStr`/`Into<&str>` form) — and nothing enforces that they
-/// agree. This macro takes each variant's wire string once (`Variant = "wire"`)
-/// and expands it into all three, so they cannot drift. The common derives, the
+/// Each variant needs the same string in three places — `diesel(rename)` (the
+/// Postgres label), `serde(rename)` (the JSON tag), and `strum(serialize)` (the
+/// `Display`/`FromStr`/`Into<&str>` form) — and nothing enforces that they agree.
+/// This macro takes each variant's wire string once (`Variant = "wire"`) and
+/// expands it into all three, so they cannot drift. The common derives, the
 /// `schema` feature gate on `JsonSchema`, and doc comments are handled here;
 /// per-enum methods live in a separate `impl` block as usual.
 ///
-/// Name a default variant in the header (`enum X: Default = "sql" { … }`) to also
-/// implement `Default`; omit `: Default` for an enum with no default. The default
-/// variant must be one of the variants listed.
+/// The enum maps to the SQL type of the same name in `schema::sql_types`, which
+/// `diesel print-schema` marks `#[diesel(enum_type)]`.
+///
+/// Name a default variant in the header (`enum X: Default = Variant { … }`) to
+/// also implement `Default`; omit `: Default` for an enum with no default. The
+/// default variant must be one of the variants listed.
 macro_rules! db_enum {
-    // The shared enum definition: derives, SQL type path, and each variant with
-    // its wire string fanned out to db_rename / serde / strum.
+    // The shared enum definition: derives, SQL type, and each variant with its
+    // wire string fanned out to diesel / serde / strum.
     (@define
         $(#[doc = $enum_doc:literal])*
-        $vis:vis enum $name:ident = $sql_ty:literal {
+        $vis:vis enum $name:ident {
             $(
                 $(#[doc = $var_doc:literal])*
                 $variant:ident = $wire:literal
@@ -84,13 +87,13 @@ macro_rules! db_enum {
         $(#[doc = $enum_doc])*
         #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
         #[cfg_attr(feature = "schema", derive(::schemars::JsonSchema))]
-        #[derive(::serde::Serialize, ::serde::Deserialize, ::diesel_derive_enum::DbEnum)]
+        #[derive(::serde::Serialize, ::serde::Deserialize, ::diesel::types::Enum)]
         #[derive(::strum::Display, ::strum::EnumIter, ::strum::EnumString, ::strum::IntoStaticStr)]
-        #[ExistingTypePath = $sql_ty]
+        #[diesel(sql_type = crate::schema::sql_types::$name)]
         $vis enum $name {
             $(
                 $(#[doc = $var_doc])*
-                #[db_rename = $wire]
+                #[diesel(rename = $wire)]
                 #[serde(rename = $wire)]
                 #[strum(serialize = $wire)]
                 $variant,
@@ -98,28 +101,28 @@ macro_rules! db_enum {
         }
     };
 
-    // No default variant.
-    (
-        $(#[doc = $enum_doc:literal])*
-        $vis:vis enum $name:ident = $sql_ty:literal { $($body:tt)* }
-    ) => {
-        $crate::types::enums::db_enum!(@define
-            $(#[doc = $enum_doc])* $vis enum $name = $sql_ty { $($body)* });
-    };
-
     // A default variant named in the header, implemented directly.
     (
         $(#[doc = $enum_doc:literal])*
-        $vis:vis enum $name:ident: Default = $default:ident, $sql_ty:literal { $($body:tt)* }
+        $vis:vis enum $name:ident: Default = $default:ident { $($body:tt)* }
     ) => {
         $crate::types::enums::db_enum!(@define
-            $(#[doc = $enum_doc])* $vis enum $name = $sql_ty { $($body)* });
+            $(#[doc = $enum_doc])* $vis enum $name { $($body)* });
 
         impl Default for $name {
             fn default() -> Self {
                 Self::$default
             }
         }
+    };
+
+    // No default variant.
+    (
+        $(#[doc = $enum_doc:literal])*
+        $vis:vis enum $name:ident { $($body:tt)* }
+    ) => {
+        $crate::types::enums::db_enum!(@define
+            $(#[doc = $enum_doc])* $vis enum $name { $($body)* });
     };
 }
 pub(crate) use db_enum;

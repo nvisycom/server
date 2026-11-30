@@ -14,7 +14,7 @@ db_enum! {
     /// approvals of the same redaction count toward the workspace's required
     /// number. Requesting changes and reopening clear every approval. Unassigning
     /// an approver deletes their approval, which can only demote the review.
-    pub enum ReviewStatus: Default = Draft, "crate::schema::sql_types::ReviewStatus" {
+    pub enum ReviewStatus: Default = Draft {
         /// Opened, edits being assembled; `submit` sends it for review.
         Draft = "draft",
         /// Submitted and awaiting a reviewer decision.

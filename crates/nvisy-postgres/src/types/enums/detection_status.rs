@@ -10,7 +10,7 @@ db_enum! {
     /// analyzing), then settles into `Complete` (analysis done, ready to redact)
     /// or `Failed`. Redaction is a separate, repeatable action over a complete
     /// detection and does not change this status.
-    pub enum DetectionStatus: Default = Pending, "crate::schema::sql_types::DetectionStatus" {
+    pub enum DetectionStatus: Default = Pending {
         /// Enqueued for detection; no worker has picked it up yet.
         Pending = "pending",
         /// A worker is actively analyzing the document.

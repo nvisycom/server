@@ -8,6 +8,11 @@ endif
 # PostgreSQL connection URL for diesel CLI.
 POSTGRES_URL ?= postgresql://postgres:postgres@localhost:5432/postgres
 
+# Diesel CLI version. `print-schema` output depends on it (2.4 marks Postgres
+# enum types `#[diesel(enum_type)]`, which the enum derives need), so everyone
+# regenerates the schema with the same one.
+DIESEL_CLI_VERSION = 2.4.0
+
 # Generated database schema file (produced by `diesel print-schema`).
 SCHEMA_OUTPUT = ./crates/nvisy-postgres/src/schema.rs
 
@@ -29,20 +34,24 @@ help: ## Lists the available commands.
 		| sort \
 		| awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: Install-tools
+.PHONY: install-tools
 install-tools: # Installs tools required for the repo.
 	@$(call log,Checking Diesel CLI...)
-	@if ! command -v diesel >/dev/null 2>&1; then \
-		$(call log,Installing Diesel CLI with PostgreSQL support...); \
-		cargo install diesel_cli --no-default-features --features postgres --locked; \
+	@installed=$$(diesel --version 2>/dev/null | awk '/Version:/ {print $$2}'); \
+	if [ "$$installed" != "$(DIESEL_CLI_VERSION)" ] || ! diesel --version | grep -q postgres; then \
+		$(call log,Installing Diesel CLI $(DIESEL_CLI_VERSION) with PostgreSQL support (found: $${installed:-none})...); \
+		cargo install diesel_cli --version $(DIESEL_CLI_VERSION) --no-default-features --features postgres --locked --force || exit 1; \
 		$(call log,Diesel CLI installed successfully.); \
 	else \
-		$(call log,Diesel CLI already available: $$(diesel --version)); \
-		$(call log,Verifying PostgreSQL support...); \
-		if ! diesel --version | grep -q postgres; then \
-			$(call log,Reinstalling Diesel CLI with PostgreSQL support...); \
-			cargo install diesel_cli --no-default-features --features postgres --locked --force; \
-		fi; \
+		$(call log,Diesel CLI $(DIESEL_CLI_VERSION) already available.); \
+	fi
+
+.PHONY: check-diesel
+check-diesel:
+	@installed=$$(diesel --version 2>/dev/null | awk '/Version:/ {print $$2}'); \
+	if [ "$$installed" != "$(DIESEL_CLI_VERSION)" ]; then \
+		$(call log,Diesel CLI $(DIESEL_CLI_VERSION) is required (found: $${installed:-none}). Run make install-tools.); \
+		exit 1; \
 	fi
 
 .PHONY: install-all
@@ -79,7 +88,7 @@ generate-keys: ## Generates auth key pair and encryption key.
 	@$(call log,Encryption key generated successfully.)
 
 .PHONY: generate-migrations
-generate-migrations: ## Regenerates the Postgres migrations and database schema.
+generate-migrations: check-diesel ## Regenerates the Postgres migrations and database schema.
 	@$(call log,Deleting a generated database schema file...)
 	@rm -f $(SCHEMA_OUTPUT)
 	@$(call log,Database schema file deleted.)
@@ -91,7 +100,7 @@ generate-migrations: ## Regenerates the Postgres migrations and database schema.
 	@$(call log,Schema updated successfully in $(SCHEMA_OUTPUT))
 
 .PHONY: clear-migrations
-clear-migrations: ## Reverts all database migrations.
+clear-migrations: check-diesel ## Reverts all database migrations.
 	@$(call log,Reverting all migrations...)
 	@while DATABASE_URL=$(POSTGRES_URL) diesel migration list | grep -q "\\[X\\]"; do \
 		$(call log,Reverting migration...); \

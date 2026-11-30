@@ -7,7 +7,7 @@ db_enum! {
     ///
     /// Corresponds to the `INVITE_STATUS` `PostgreSQL` enum and tracks the lifecycle
     /// of an invitation from creation to resolution.
-    pub enum InviteStatus: Default = Pending, "crate::schema::sql_types::InviteStatus" {
+    pub enum InviteStatus: Default = Pending {
         /// Sent and awaiting a response from the invitee.
         Pending = "pending",
         /// Accepted; the member has been added to the workspace.

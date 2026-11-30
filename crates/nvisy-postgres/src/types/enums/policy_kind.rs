@@ -12,7 +12,7 @@ db_enum! {
     /// A derived policy can be promoted to an authored one, which clears its
     /// content hash and makes it an editable, reusable policy selectable for
     /// detections.
-    pub enum PolicyKind: Default = Authored, "crate::schema::sql_types::PolicyKind" {
+    pub enum PolicyKind: Default = Authored {
         /// A normal, editable policy (template or inline definition).
         Authored = "authored",
         /// A policy derived from a label list, content-addressed and immutable.
