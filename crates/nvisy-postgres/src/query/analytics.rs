@@ -12,7 +12,9 @@
 use std::future::Future;
 
 use bigdecimal::BigDecimal;
+use diesel::pg::Pg;
 use diesel::prelude::*;
+use diesel::query_builder::{BoxedSelectStatement, FromClause};
 use diesel::sql_types::Timestamptz;
 use diesel_async::RunQueryDsl;
 use uuid::Uuid;
@@ -110,14 +112,18 @@ pub struct AnalyticsSnapshot {
 
 /// Read-only aggregate queries backing the workspace analytics endpoint.
 pub trait WorkspaceAnalyticsRepository {
-    /// A workspace's point-in-time analytics — storage by kind, detection counts
-    /// by status, and completed-detection durations — read in one read-only,
-    /// repeatable-read transaction so the parts reflect a single snapshot. Each
-    /// breakdown lists only the groups that have data; the caller zero-fills the
-    /// rest.
+    /// A workspace's analytics — storage by kind, detection counts by status, and
+    /// completed-detection durations — read in one read-only, repeatable-read
+    /// transaction so the parts reflect a single snapshot. Each breakdown lists
+    /// only the groups that have data; the caller zero-fills the rest.
+    ///
+    /// The detection parts cover detections started in `[from, to)`, each bound
+    /// applied only when given; storage is always the workspace's live files now.
     fn snapshot(
         &mut self,
         workspace_id: Uuid,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> impl Future<Output = Result<AnalyticsSnapshot>> + Send;
 
     /// Daily detection activity for a workspace over `[from, to)` (UTC day
@@ -135,7 +141,16 @@ pub trait WorkspaceAnalyticsRepository {
 }
 
 impl WorkspaceAnalyticsRepository for PgConnection {
-    async fn snapshot(&mut self, workspace_id: Uuid) -> Result<AnalyticsSnapshot> {
+    async fn snapshot(
+        &mut self,
+        workspace_id: Uuid,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
+    ) -> Result<AnalyticsSnapshot> {
+        let window = StartedWindow {
+            from: from.map(jiff_diesel::Timestamp::from),
+            to: to.map(jiff_diesel::Timestamp::from),
+        };
         // The three reads run in one read-only, repeatable-read transaction so the
         // snapshot is internally consistent: a write landing between two of the
         // reads cannot make the detection counts and durations disagree.
@@ -145,8 +160,8 @@ impl WorkspaceAnalyticsRepository for PgConnection {
             .run(async |conn| {
                 Ok(AnalyticsSnapshot {
                     storage: load_storage_by_kind(conn, workspace_id).await?,
-                    detections: load_detections_by_status(conn, workspace_id).await?,
-                    durations: load_detection_durations(conn, workspace_id).await?,
+                    detections: load_detections_by_status(conn, workspace_id, window).await?,
+                    durations: load_detection_durations(conn, workspace_id, window).await?,
                 })
             })
             .await
@@ -217,29 +232,64 @@ async fn load_storage_by_kind(
         .collect())
 }
 
-/// Detection count per `status`, Only statuses
-/// with a detection appear.
+/// Optional bounds on when a detection started: `from` inclusive, `to`
+/// exclusive, each applied only when given.
+#[derive(Debug, Clone, Copy)]
+struct StartedWindow {
+    from: Option<jiff_diesel::Timestamp>,
+    to: Option<jiff_diesel::Timestamp>,
+}
+
+/// A boxed aggregate over the detections table.
+type DetectionAggregate<'a, ST, GB> =
+    BoxedSelectStatement<'a, ST, FromClause<schema::workspace_detections::table>, Pg, GB>;
+
+impl StartedWindow {
+    /// Narrows a boxed detection aggregate to the detections that started
+    /// within this window. Boxing after the select keeps `group_by` available,
+    /// which a boxed source table would not.
+    fn narrow<ST, GB>(
+        self,
+        query: DetectionAggregate<'_, ST, GB>,
+    ) -> DetectionAggregate<'_, ST, GB> {
+        use schema::workspace_detections::dsl as detections;
+
+        let mut query = query;
+        if let Some(from) = self.from {
+            query = query.filter(detections::started_at.ge(from));
+        }
+        if let Some(to) = self.to {
+            query = query.filter(detections::started_at.lt(to));
+        }
+        query
+    }
+}
+
+/// Detection count per `status` within `window`. Only statuses with a detection
+/// appear.
 async fn load_detections_by_status(
     conn: &mut PgConnection,
     workspace_id: Uuid,
+    window: StartedWindow,
 ) -> Result<Vec<DetectionStatusCount>> {
     use diesel::dsl::count_star;
     use schema::workspace_detections;
     use schema::workspace_detections::dsl as detections;
 
-    Ok(workspace_detections::table
+    let query = workspace_detections::table
         .filter(detections::workspace_id.eq(workspace_id))
         .group_by(detections::status)
         .select((detections::status, count_star()))
-        .load(conn)
-        .await?)
+        .into_boxed();
+    Ok(window.narrow(query).load(conn).await?)
 }
 
 /// Mean and 95th-percentile duration (milliseconds) of the workspace's completed
-/// detections. Both `None` when no detection has completed.
+/// detections within `window`. Both `None` when none has completed.
 async fn load_detection_durations(
     conn: &mut PgConnection,
     workspace_id: Uuid,
+    window: StartedWindow,
 ) -> Result<DetectionDurations> {
     use diesel::dsl::sql;
     use diesel::sql_types::{BigInt, Nullable};
@@ -261,15 +311,15 @@ async fn load_detection_durations(
          - workspace_detections.started_at))) * 1000)::bigint",
     );
 
-    let (avg_ms, p95_ms): (Option<i64>, Option<i64>) = workspace_detections::table
+    let query = workspace_detections::table
         .filter(detections::workspace_id.eq(workspace_id))
         // Durations describe successful analysis only. `completed_at` is stamped
         // on failure too, so filter on the terminal `Complete` status, not merely
         // on the timestamp being present.
         .filter(detections::status.eq(DetectionStatus::Complete))
         .select((avg_ms, p95_ms))
-        .first(conn)
-        .await?;
+        .into_boxed();
+    let (avg_ms, p95_ms): (Option<i64>, Option<i64>) = window.narrow(query).first(conn).await?;
 
     Ok(DetectionDurations { avg_ms, p95_ms })
 }
@@ -411,7 +461,7 @@ mod tests {
             ))
             .await?;
 
-        let snapshot = conn.snapshot(seeded.workspace_id).await?;
+        let snapshot = conn.snapshot(seeded.workspace_id, None, None).await?;
 
         // Storage: 2 original documents + 1 redacted, grouped by kind.
         let original = snapshot
@@ -446,6 +496,63 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn snapshot_window_scopes_detections_but_not_storage() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_document().await;
+        let mut conn = db.client.get_connection().await?;
+
+        // One detection ten days ago (10s), one two hours ago (20s).
+        let _old = completed_detection(
+            &mut conn,
+            seeded.workspace_id,
+            seeded.account_id,
+            seeded.document_id,
+            Span::new().hours(240),
+            Span::new().seconds(10),
+        )
+        .await?;
+        let _recent = completed_detection(
+            &mut conn,
+            seeded.workspace_id,
+            seeded.account_id,
+            seeded.document_id,
+            Span::new().hours(2),
+            Span::new().seconds(20),
+        )
+        .await?;
+
+        // A window over the last day sees only the recent detection.
+        let from = Timestamp::now() - Span::new().hours(24);
+        let windowed = conn.snapshot(seeded.workspace_id, Some(from), None).await?;
+        let complete = |snapshot: &AnalyticsSnapshot| {
+            snapshot
+                .detections
+                .iter()
+                .find(|d| d.status == DetectionStatus::Complete)
+                .map(|d| d.count)
+        };
+        assert_eq!(complete(&windowed), Some(1));
+        assert_eq!(windowed.durations.avg_ms, Some(20_000));
+        assert_eq!(windowed.durations.p95_ms, Some(20_000));
+
+        // A window ending before both sees no detections at all.
+        let to = Timestamp::now() - Span::new().hours(480);
+        let before = conn.snapshot(seeded.workspace_id, None, Some(to)).await?;
+        assert!(before.detections.is_empty());
+        assert_eq!(before.durations.avg_ms, None);
+
+        // Storage is the live files now, whatever the window.
+        assert_eq!(before.storage.len(), windowed.storage.len());
+        assert!(!before.storage.is_empty());
+
+        // No window is all time.
+        let all = conn.snapshot(seeded.workspace_id, None, None).await?;
+        assert_eq!(complete(&all), Some(2));
+        assert_eq!(all.durations.avg_ms, Some(15_000));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn snapshot_is_scoped_to_the_workspace() -> anyhow::Result<()> {
         let db = TestDatabase::start().await;
         let seeded = db.seed_account_and_workspace().await;
@@ -462,14 +569,14 @@ mod tests {
             .await?;
 
         // The unrelated workspace sees none of it.
-        let snapshot = conn.snapshot(seeded.workspace_id).await?;
+        let snapshot = conn.snapshot(seeded.workspace_id, None, None).await?;
         assert!(snapshot.detections.is_empty());
         assert!(snapshot.storage.is_empty());
 
         // The owning workspace does.
         assert!(
             !conn
-                .snapshot(other.workspace_id)
+                .snapshot(other.workspace_id, None, None)
                 .await?
                 .detections
                 .is_empty()

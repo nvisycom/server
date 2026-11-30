@@ -10,7 +10,7 @@ use crate::extract::{Authorized, Json, Query, markers};
 use crate::handler::ServiceState;
 use crate::handler::request::DateWindow;
 use crate::handler::response::{WorkspaceAnalytics, WorkspaceDetectionTimeSeries};
-use crate::response::Result;
+use crate::response::{ErrorResponse, Result};
 
 /// Tracing target for workspace analytics operations.
 const TRACING_TARGET: &str = "nvisy_server::handler::analytics";
@@ -20,19 +20,22 @@ const TRACING_TARGET: &str = "nvisy_server::handler::analytics";
 async fn get_analytics(
     State(analytics): State<WorkspaceAnalyticsService>,
     authz: Authorized<markers::ViewAnalytics>,
+    Query(window): Query<DateWindow>,
 ) -> Result<Json<WorkspaceAnalytics>> {
     tracing::debug!(target: TRACING_TARGET, "Computing workspace analytics");
 
-    let snapshot = analytics.snapshot(authz.workspace.id).await?;
+    let (from, to) = window.resolve_optional_bounds()?;
+    let snapshot = analytics.snapshot(authz.workspace.id, from, to).await?;
     Ok(Json(WorkspaceAnalytics::from_snapshot(snapshot)))
 }
 
 fn get_analytics_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Workspace analytics")
         .description(
-            "Returns aggregate analytics for a workspace: stored-file totals with a per-kind breakdown, and detection health (status mix, error rate, and durations). Breakdowns list every kind/status, zero-filled, in a stable order.",
+            "Returns aggregate analytics for a workspace: stored-file totals with a per-kind breakdown, and detection health (status mix, error rate, and durations). Breakdowns list every kind/status, zero-filled, in a stable order. Detection health covers detections started within the optional `from`/`to` window (inclusive, YYYY-MM-DD, the same days as the time series); each bound applies only when given, and with neither it covers all time. Storage is always the workspace's live files now.",
         )
         .response::<200, Json<WorkspaceAnalytics>>()
+        .response::<400, Json<ErrorResponse>>()
 }
 
 /// Returns a workspace's daily detection activity over a date window.
