@@ -40,7 +40,7 @@ install-tools: # Installs tools required for the repo.
 	@installed=$$(diesel --version 2>/dev/null | awk '/Version:/ {print $$2}'); \
 	if [ "$$installed" != "$(DIESEL_CLI_VERSION)" ] || ! diesel --version | grep -q postgres; then \
 		$(call log,Installing Diesel CLI $(DIESEL_CLI_VERSION) with PostgreSQL support (found: $${installed:-none})...); \
-		cargo install diesel_cli --version $(DIESEL_CLI_VERSION) --no-default-features --features postgres --locked --force; \
+		cargo install diesel_cli --version $(DIESEL_CLI_VERSION) --no-default-features --features postgres --locked --force || exit 1; \
 		$(call log,Diesel CLI installed successfully.); \
 	else \
 		$(call log,Diesel CLI $(DIESEL_CLI_VERSION) already available.); \
