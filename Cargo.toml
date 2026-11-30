@@ -48,6 +48,7 @@ debug = true
 
 # Elide crates
 elide-pipeline = { git = "https://github.com/nvisycom/elide-runtime", rev = "296f2db896f750393da47bb849156bfc83bcf4f4", default-features = false, features = [] }
+elide = { git = "https://github.com/nvisycom/elide", branch = "main", default-features = false, features = [] }
 
 # Internal crates
 nvisy-core = { path = "./crates/nvisy-core", version = "0.1.0" }

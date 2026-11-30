@@ -257,6 +257,19 @@ diesel::table! {
 
 diesel::table! {
     use diesel::sql_types::*;
+
+    workspace_detection_edits (detection_id, decision_key) {
+        detection_id -> Uuid,
+        decision_key -> Text,
+        account_id -> Uuid,
+        edit -> Jsonb,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
     use super::sql_types::OutboxStatus;
 
     workspace_detection_jobs (id) {
@@ -297,7 +310,6 @@ diesel::table! {
         idempotency_key -> Nullable<Text>,
         retention_override -> Nullable<Jsonb>,
         metadata -> Jsonb,
-        edit_set -> Nullable<Jsonb>,
         edit_set_rev -> Int4,
         claimed_at -> Nullable<Timestamptz>,
         started_at -> Timestamptz,
@@ -601,6 +613,8 @@ diesel::joinable!(workspace_connection_syncs -> accounts (account_id));
 diesel::joinable!(workspace_connection_syncs -> workspace_connections (connection_id));
 diesel::joinable!(workspace_connections -> accounts (account_id));
 diesel::joinable!(workspace_connections -> workspaces (workspace_id));
+diesel::joinable!(workspace_detection_edits -> accounts (account_id));
+diesel::joinable!(workspace_detection_edits -> workspace_detections (detection_id));
 diesel::joinable!(workspace_detection_jobs -> workspace_detections (detection_id));
 diesel::joinable!(workspace_detection_policy_versions -> workspace_detections (detection_id));
 diesel::joinable!(workspace_detection_policy_versions -> workspace_policy_versions (policy_version_id));
@@ -653,6 +667,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     workspace_connection_schedule,
     workspace_connection_syncs,
     workspace_connections,
+    workspace_detection_edits,
     workspace_detection_jobs,
     workspace_detection_policy_versions,
     workspace_detections,

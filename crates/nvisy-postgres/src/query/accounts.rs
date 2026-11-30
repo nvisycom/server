@@ -32,6 +32,14 @@ pub trait AccountRepository {
         account_id: Uuid,
     ) -> impl Future<Output = Result<Option<AccountRefRow>>> + Send;
 
+    /// Finds the public references of `account_ids`, in the order given. As with
+    /// [`Self::find_account_ref`], a soft-deleted account still resolves; an id
+    /// matching no account is skipped.
+    fn find_account_refs(
+        &mut self,
+        account_ids: &[Uuid],
+    ) -> impl Future<Output = Result<Vec<AccountRefRow>>> + Send;
+
     /// Finds an account by its unique identifier.
     ///
     /// Retrieves a specific account using its UUID, automatically excluding
@@ -155,6 +163,21 @@ impl AccountRepository for PgConnection {
             .first(self)
             .await
             .optional()?)
+    }
+
+    async fn find_account_refs(&mut self, account_ids: &[Uuid]) -> Result<Vec<AccountRefRow>> {
+        use schema::accounts::{self, dsl};
+
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut refs: Vec<AccountRefRow> = accounts::table
+            .filter(dsl::id.eq_any(account_ids))
+            .select(AccountRefRow::as_select())
+            .load(self)
+            .await?;
+        refs.sort_by_key(|account| account_ids.iter().position(|id| *id == account.id));
+        Ok(refs)
     }
 
     async fn find_account_by_id(&mut self, account_id: Uuid) -> Result<Option<Account>> {

@@ -169,11 +169,13 @@ pub struct RedactWorkspaceDetection {
     pub key: Option<RedactionKey>,
 }
 
-/// Request payload to set a detection's accumulated reviewer edits.
+/// Request payload to set a detection's reviewer edits.
 ///
 /// The edits (suppress a false positive, retag a detection, add one the analysis
 /// missed) persist on the detection and are layered over its base analysis at redact
-/// time, so they survive between redactions. Omit `edits` to clear them.
+/// time, so they survive between redactions. They replace the detection's edits as a
+/// whole: a decision left unchanged keeps its author, and a new or changed one is
+/// credited to the caller. Omit `edits` to clear them.
 #[must_use]
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase")]
@@ -185,8 +187,8 @@ pub struct EditWorkspaceDetection {
     /// omitting the field); a stale value is rejected with 409. A never-edited
     /// detection is at rev 0.
     pub edit_set_rev: i32,
-    /// The reviewer edits to persist, grouped by modality. Omit to clear the
-    /// detection's stored edits.
+    /// The detection's full set of reviewer edits, grouped by modality: every
+    /// `edit` of the detection's `edits`, revised. Omit to clear them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<EditSet>,
 }

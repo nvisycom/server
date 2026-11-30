@@ -62,17 +62,11 @@ CREATE TABLE workspace_detections (
     metadata        JSONB                   NOT NULL DEFAULT '{}',
     CONSTRAINT workspace_detections_metadata_size CHECK (length(metadata::TEXT) BETWEEN 2 AND 65536),
 
-    -- Accumulated reviewer edits (the engine's EditSet: suppress/retag/add) layered
-    -- over the detection's immutable base analysis at redact time. Persisted here, not
-    -- per redact request, so manual corrections survive between redactions and a solo
-    -- user keeps their work without opening a review. NULL means no edits yet.
-    edit_set        JSONB                   DEFAULT NULL,
-    CONSTRAINT workspace_detections_edit_set_size CHECK (edit_set IS NULL OR length(edit_set::TEXT) <= 262144),
-
-    -- Optimistic-concurrency version for edit_set, bumped on every edit write. An
-    -- edit PATCH names the revision it read, and the write proceeds only if it still
-    -- matches, so two reviewers editing the same detection cannot silently overwrite
-    -- each other (a stale PATCH is rejected as a conflict).
+    -- Optimistic-concurrency version of the detection's reviewer edits (held in
+    -- workspace_detection_edits, below), bumped on every edit write. An edit PATCH
+    -- names the revision it read, and the write proceeds only if it still matches,
+    -- so two reviewers editing the same detection cannot silently overwrite each
+    -- other (a stale PATCH is rejected as a conflict).
     edit_set_rev    INTEGER                 NOT NULL DEFAULT 0,
 
     -- Detection lease: when a worker last claimed this detection. A redelivered
@@ -156,12 +150,54 @@ COMMENT ON COLUMN workspace_detections.status IS 'Current detection status';
 COMMENT ON COLUMN workspace_detections.idempotency_key IS 'Detect idempotency key (dedupes retries)';
 COMMENT ON COLUMN workspace_detections.retention_override IS 'Retention override the detection ran under, snapshotted at create; read on redact so output retention reflects the run, not a since-edited pipeline. NULL falls back to the workspace baseline';
 COMMENT ON COLUMN workspace_detections.metadata IS 'Non-encrypted metadata for filtering/display';
-COMMENT ON COLUMN workspace_detections.edit_set IS 'Accumulated reviewer edits (EditSet) applied over the base analysis at redact time; persists across redactions. NULL means none';
-COMMENT ON COLUMN workspace_detections.edit_set_rev IS 'Optimistic-concurrency version of edit_set, bumped on each edit write; an edit PATCH must name the revision it read';
+COMMENT ON COLUMN workspace_detections.edit_set_rev IS 'Optimistic-concurrency version of the detection''s reviewer edits, bumped on each edit write; an edit PATCH must name the revision it read';
 COMMENT ON COLUMN workspace_detections.claimed_at IS 'Detection lease: when a worker last claimed this detection';
 COMMENT ON COLUMN workspace_detections.started_at IS 'When the detection started';
 COMMENT ON COLUMN workspace_detections.completed_at IS 'When the detection completed; NULL while in flight';
 COMMENT ON COLUMN workspace_detections.deleted_at IS 'Soft-deletion timestamp; NULL means live. The row is kept as a ledger record; only its blob bytes are reclaimed';
+
+-- Detection edits: a detection's reviewer decisions, one row per decision, each
+-- attributed to the reviewer who last set it. Together they form the edits layered
+-- over the detection's immutable base analysis at redact time. They live here, not
+-- per redact request, so corrections survive between redactions and a solo user
+-- keeps their work without opening a review.
+CREATE TABLE workspace_detection_edits (
+    -- The detection the decision is about; deleted with it.
+    detection_id        UUID        NOT NULL REFERENCES workspace_detections (id) ON DELETE CASCADE,
+
+    -- What the decision is about, derived by the server from the edit: a relabel,
+    -- relocation, or suppression names its entity, a hidden-content choice its
+    -- item, and an added entity its own content. Setting the same decision again
+    -- replaces this row.
+    decision_key        TEXT        NOT NULL,
+    CONSTRAINT workspace_detection_edits_decision_key_length CHECK (length(decision_key) BETWEEN 1 AND 255),
+
+    -- The reviewer who last set the decision, and so the one its audit event names.
+    account_id          UUID        NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+
+    -- The decision, as an engine EditSet holding exactly this one edit.
+    edit                JSONB       NOT NULL,
+    CONSTRAINT workspace_detection_edits_edit_size CHECK (length(edit::TEXT) BETWEEN 2 AND 65536),
+
+    -- Lifecycle timestamps
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
+    CONSTRAINT workspace_detection_edits_updated_after_created CHECK (updated_at >= created_at),
+
+    PRIMARY KEY (detection_id, decision_key)
+);
+
+-- Back the account foreign key, so an account delete cascades without a scan.
+CREATE INDEX workspace_detection_edits_account_idx
+    ON workspace_detection_edits (account_id);
+
+COMMENT ON TABLE workspace_detection_edits IS 'A detection''s reviewer decisions, one per row, each attributed to the reviewer who last set it; layered over the base analysis at redact time.';
+COMMENT ON COLUMN workspace_detection_edits.detection_id IS 'Detection the decision is about';
+COMMENT ON COLUMN workspace_detection_edits.decision_key IS 'What the decision is about (an entity and channel, a hidden item, or an added entity''s content), derived by the server';
+COMMENT ON COLUMN workspace_detection_edits.account_id IS 'Reviewer who last set the decision; named as its actor in the redaction audit';
+COMMENT ON COLUMN workspace_detection_edits.edit IS 'The decision, as an engine EditSet holding exactly one edit (JSON, 2B-64KB)';
+COMMENT ON COLUMN workspace_detection_edits.created_at IS 'When the decision was first set';
+COMMENT ON COLUMN workspace_detection_edits.updated_at IS 'When the decision was last set';
 
 -- Detection-job outbox: the transactional-outbox queue for detection analysis.
 -- Creating a detection inserts one row here in the same transaction as the

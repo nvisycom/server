@@ -52,6 +52,7 @@ fn detection_response(
         workspace,
         found.trigger.into(),
         found.documents,
+        found.edits,
     )
 }
 
@@ -371,9 +372,9 @@ fn redact_detection_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Redact a detection")
         .description(
             "Applies the detection's policies to its stored analysis — with the \
-             detection's accumulated reviewer edits layered on first (set via the edit endpoint) \
-             — and produces a new redaction: a redacted document plus a review audit recording \
-             what was redacted. A detection can be redacted more than once. The body is \
+             detection's reviewer edits layered on first (set via the edit endpoint), each under \
+             the reviewer who set it — and produces a new redaction: a redacted document plus a \
+             review audit recording what was redacted and who decided each edit. A detection can be redacted more than once. The body is \
              optional; a policy using the `encrypt` or `hmac_hash` operator needs its `key` \
              (32 bytes, base64), which is used for this request only and never stored, so \
              only its holder can decrypt the values or match the pseudonyms. Requires \
@@ -383,7 +384,7 @@ fn redact_detection_docs(op: TransformOperation) -> TransformOperation {
         .response::<409, Json<ErrorResponse>>()
 }
 
-/// Sets (or clears) a detection's accumulated reviewer edits, which are layered over
+/// Replaces (or clears) a detection's reviewer edits, which are layered over
 /// its base analysis at redact time and persist between redactions. Requires
 /// `RunRedactions`.
 #[tracing::instrument(
@@ -430,11 +431,16 @@ async fn edit_detection(
 fn edit_detection_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Edit a detection")
         .description(
-            "Sets the detection's accumulated reviewer edits (suppress a false positive, retag a \
+            "Replaces the detection's reviewer edits (suppress a false positive, retag a \
              detection, or add one the analysis missed), or clears them when `edits` is omitted. \
-             The edits are validated against the detection's analysis before being stored (400 on \
-             an unknown target or modality mismatch), persist on the detection, and are layered \
-             over its base analysis at redact time so they survive between redactions. Text spans \
+             Send the whole set: join every `edit` of the detection's `edits`, revised. Each \
+             decision is credited to the reviewer who set it: one left unchanged keeps its \
+             author, and a new or changed one is credited to the caller, so at redact time each \
+             audit event names the reviewer who made that decision. A retag's label and location \
+             are separate decisions. The edits are validated against the detection's analysis \
+             before being stored (400 on an unknown target, a modality mismatch, or a \
+             contradiction), persist on the detection, and are layered over its base analysis at \
+             redact time so they survive between redactions. Text spans \
              are UTF-8 byte offsets into the decoded text, not character offsets. Pass the \
              `editSetRev` you last read; a stale value is rejected with 409. Requires \
              RunRedactions.",

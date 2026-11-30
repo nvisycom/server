@@ -10,7 +10,6 @@ use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use aide::transform::TransformOperation;
 use axum::extract::State;
-use elide_pipeline::Audit;
 use nvisy_postgres::model::{Workspace, WorkspaceRedaction};
 use nvisy_postgres::types::{CursorPage, WithAccountRef};
 
@@ -21,7 +20,9 @@ use crate::handler::request::{
     CursorPagination, WorkspaceDetectionPathParams, WorkspaceRedactionPathParams,
     WorkspaceRedactionsQuery,
 };
-use crate::handler::response::{WorkspaceRedactionResult, WorkspaceRedactionsPage, WorkspaceRef};
+use crate::handler::response::{
+    WorkspaceRedactionResult, WorkspaceRedactionReview, WorkspaceRedactionsPage, WorkspaceRef,
+};
 use crate::response::{ErrorResponse, Result};
 
 /// Tracing target for redaction operations.
@@ -95,8 +96,9 @@ fn list_workspace_redactions_docs(op: TransformOperation) -> TransformOperation 
         .response::<200, Json<WorkspaceRedactionsPage>>()
 }
 
-/// Returns a redaction's review audit: the analysis with the reviewer's edits
-/// applied and the per-entity redaction outcome recorded.
+/// Returns a redaction's review audit: the analysis with the reviewer decisions
+/// applied and the per-entity redaction outcome recorded, with the accounts its
+/// reviewer events name.
 #[tracing::instrument(
     skip_all,
     fields(
@@ -107,24 +109,25 @@ async fn get_redaction_review(
     State(redactions): State<domain::WorkspaceRedactionService>,
     authz: Authorized<markers::DownloadAudit>,
     Path(path_params): Path<WorkspaceRedactionPathParams>,
-) -> Result<Json<Audit>> {
+) -> Result<Json<WorkspaceRedactionReview>> {
     tracing::debug!(target: TRACING_TARGET, "Getting redaction review audit");
 
     let review = redactions
         .review_audit(authz.workspace.id, path_params.redaction_id.as_uuid())
         .await?;
-    Ok(Json(review))
+    Ok(Json(WorkspaceRedactionReview::from_output(review)))
 }
 
 fn get_redaction_review_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Get redaction review")
         .description(
             "Returns the redaction's review audit: the detection's base analysis with the \
-             reviewer edits in force at redact time applied, and the per-entity redaction \
+             reviewer decisions in force at redact time applied, and the per-entity redaction \
              outcome recorded. Unlike the detection's findings, it is fixed once the redaction \
-             is made.",
+             is made. Each reviewer event's `by` is the account id of the reviewer who made that \
+             decision, and `accounts` resolves every one of them.",
         )
-        .response::<200, Json<Audit>>()
+        .response::<200, Json<WorkspaceRedactionReview>>()
         .response::<409, Json<ErrorResponse>>()
 }
 

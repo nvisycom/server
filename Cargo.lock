@@ -6940,6 +6940,7 @@ dependencies = [
  "csv",
  "derive_more",
  "dotenvy",
+ "elide",
  "elide-pipeline",
  "futures",
  "garde",

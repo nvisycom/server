@@ -49,13 +49,11 @@ pub struct WorkspaceDetection {
     pub retention_override: Option<Json<RetentionOverride>>,
     /// Non-encrypted metadata for filtering/display.
     pub metadata: Json<DetectionMetadata>,
-    /// Accumulated reviewer edits (the engine's `EditSet`) layered over the base
-    /// analysis at redact time, so manual corrections persist between redactions.
-    /// Stored opaquely as JSON here (the engine type lives in the server layer);
-    /// `None` means no edits yet.
-    pub edit_set: Option<Json<serde_json::Value>>,
-    /// Optimistic-concurrency version for `edit_set`, bumped on every edit write; an
-    /// edit names the revision it read and the write proceeds only if it still matches.
+    /// Optimistic-concurrency version of the detection's reviewer edits (held as
+    /// [`WorkspaceDetectionEdit`] rows), bumped on every edit write; an edit names
+    /// the revision it read and the write proceeds only if it still matches.
+    ///
+    /// [`WorkspaceDetectionEdit`]: crate::model::WorkspaceDetectionEdit
     pub edit_set_rev: i32,
     /// When a worker last claimed this detection. Acts as a lease: a redelivered
     /// job whose claim is still fresh is skipped, while a stale claim (a worker
@@ -128,8 +126,6 @@ pub struct UpdateWorkspaceDetection {
     pub audit_expires_at: Option<Option<Timestamp>>,
     /// Non-encrypted metadata for filtering/display.
     pub metadata: Option<Json<DetectionMetadata>>,
-    /// Accumulated reviewer edits; outer `None` leaves it, inner `None` clears it.
-    pub edit_set: Option<Option<Json<serde_json::Value>>>,
     /// When a worker last claimed this detection (lease timestamp).
     pub claimed_at: Option<Option<Timestamp>>,
     /// When the detection completed analysis.

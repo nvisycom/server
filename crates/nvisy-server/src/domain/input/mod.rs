@@ -1,7 +1,5 @@
 //! Domain input types: the payloads domain service methods accept, free of
-//! transport concerns (no validation or schema). A type carries serde only where
-//! its value is persisted as JSON (a detections edit-set round-trips through the
-//! `definition` column), never for request decoding.
+//! transport concerns (no validation, schema, or serde).
 
 mod workspace_connections;
 mod workspace_detections;

@@ -1,8 +1,10 @@
 //! Detection service outputs.
 
-use nvisy_postgres::model::WorkspaceDetection as WorkspaceDetectionModel;
+use nvisy_postgres::model::{
+    WorkspaceDetection as WorkspaceDetectionModel, WorkspaceDetectionEdit,
+};
 use nvisy_postgres::query::DetectionDocuments;
-use nvisy_postgres::types::AccountRefRow;
+use nvisy_postgres::types::{AccountRefRow, WithAccountRef};
 
 /// A newly created or idempotently replayed detection, with the context a response
 /// renders it from without follow-up lookups.
@@ -25,4 +27,6 @@ pub struct FoundDetection {
     pub trigger: AccountRefRow,
     /// The detection's input document name(s).
     pub documents: DetectionDocuments,
+    /// The detection's reviewer decisions, each with its author, oldest-set first.
+    pub edits: Vec<WithAccountRef<WorkspaceDetectionEdit>>,
 }

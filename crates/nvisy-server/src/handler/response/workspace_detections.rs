@@ -2,9 +2,11 @@
 
 use elide_pipeline::entity::EditSet;
 use jiff::Timestamp;
-use nvisy_postgres::model::WorkspaceDetection as DetectionModel;
+use nvisy_postgres::model::{
+    WorkspaceDetection as DetectionModel, WorkspaceDetectionEdit as EditModel,
+};
 use nvisy_postgres::query::DetectionDocuments;
-use nvisy_postgres::types::{DetectionId, DetectionMetadata, DetectionStatus};
+use nvisy_postgres::types::{DetectionId, DetectionMetadata, DetectionStatus, WithAccountRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -42,10 +44,12 @@ pub struct WorkspaceDetection {
     pub error: Option<String>,
     /// Non-encrypted metadata for filtering/display.
     pub metadata: DetectionMetadata,
-    /// The accumulated reviewer edits applied over the base analysis at redact time,
-    /// so a client can display and revise them. Absent when the detection has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub edits: Option<EditSet>,
+    /// The reviewer decisions applied over the base analysis at redact time, one
+    /// per entry, each with the reviewer who last set it, oldest first. Together
+    /// they are the detection's edits: join every entry's `edit` into one set to
+    /// revise and send them back. A retag setting both a label and a location is
+    /// two entries, one per field, so each field is credited to whoever set it.
+    pub edits: Vec<WorkspaceDetectionEdit>,
     /// Optimistic-concurrency version of `edits`; echo it back on an edit PATCH so a
     /// stale write is rejected rather than overwriting a concurrent edit.
     pub edit_set_rev: i32,
@@ -54,6 +58,18 @@ pub struct WorkspaceDetection {
     /// When the detection completed analysis.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<Timestamp>,
+}
+
+/// One reviewer decision on a detection, with the reviewer who last set it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDetectionEdit {
+    /// The decision, as an edit set holding exactly one edit.
+    pub edit: EditSet,
+    /// The reviewer who last set it; the redaction audit names them as its actor.
+    pub author: AccountRef,
+    /// When it was last set.
+    pub updated_at: Timestamp,
 }
 
 /// Compact detection list item. Full metadata and reviewer edits are available
@@ -78,6 +94,8 @@ pub struct WorkspaceDetectionSummary {
     /// Failure reason when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Free-form tags attached to the detection (empty when none).
+    pub tags: Vec<String>,
     /// When the detection started.
     pub started_at: Timestamp,
     /// When analysis finished.
@@ -100,6 +118,11 @@ impl WorkspaceDetectionSummary {
             triggered_by: row.account.into(),
             status: row.detection.status,
             error: row.detection.error,
+            tags: row
+                .detection
+                .tags
+                .map(|tags| tags.or_default())
+                .unwrap_or_default(),
             started_at: row.detection.started_at.into(),
             completed_at: row.detection.completed_at.map(Into::into),
             has_intermediate: row.detection.has_intermediate,
@@ -120,17 +143,26 @@ impl WorkspaceDetection {
         workspace: WorkspaceRef,
         triggered_by: AccountRef,
         files: DetectionDocuments,
+        edits: Vec<WithAccountRef<EditModel>>,
     ) -> Self {
         // Surface the failure reason (written to metadata.error by the worker /
         // enqueue-failure path) as a dedicated field for a failed detection.
         let metadata = detection.metadata.or_default();
         let error = metadata.error.clone();
-        // The edit-set is stored opaquely as JSON; present it typed when it decodes,
-        // and omit it (rather than surface a raw blob) if a stored shape no longer does.
-        let edits = detection
-            .edit_set
-            .as_ref()
-            .and_then(|stored| serde_json::from_value(stored.as_value().clone()).ok());
+        // Each decision is stored opaquely as JSON; present it typed when it decodes,
+        // and omit it (rather than surface a raw blob) if a stored shape no longer
+        // does. Redacting with one that does not decode fails instead.
+        let edits = edits
+            .into_iter()
+            .filter_map(|row| {
+                let edit = serde_json::from_value(row.item.edit.as_value().clone()).ok()?;
+                Some(WorkspaceDetectionEdit {
+                    edit,
+                    author: row.account.into(),
+                    updated_at: row.item.updated_at.into(),
+                })
+            })
+            .collect();
 
         Self {
             id: DetectionId::from_uuid(detection.id),
