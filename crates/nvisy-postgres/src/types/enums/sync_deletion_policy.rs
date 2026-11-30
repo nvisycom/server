@@ -13,7 +13,7 @@ db_enum! {
     /// selected and never reconciles. Deletion is opt-in per connection: the
     /// default `Ignore` keeps imports strictly additive so a transient listing
     /// error or a misconfigured root path can never remove files.
-    pub enum SyncDeletionPolicy: Default = Ignore, "crate::schema::sql_types::SyncDeletionPolicy" {
+    pub enum SyncDeletionPolicy: Default = Ignore {
         /// Leave the imported file untouched when its source object is gone.
         Ignore = "ignore",
         /// Delete the imported file when its source object is gone: the file row

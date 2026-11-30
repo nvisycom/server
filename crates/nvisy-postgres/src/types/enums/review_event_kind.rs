@@ -9,7 +9,7 @@ db_enum! {
     /// interleaves comments (messages) with these events: the lifecycle (opened,
     /// renamed, submitted, changes requested, approved, reopened) and assignment
     /// changes.
-    pub enum ReviewEventKind = "crate::schema::sql_types::ReviewEventKind" {
+    pub enum ReviewEventKind {
         /// The review was opened.
         Opened = "review.opened",
         /// The review's display name was changed.

@@ -10,7 +10,7 @@ db_enum! {
     /// user, the SDK, an external automation (Zapier and the like). The latter is
     /// `OnDemand`, which covers every non-scheduled trigger, not only a human
     /// click.
-    pub enum SyncTriggerType: Default = OnDemand, "crate::schema::sql_types::SyncTriggerType" {
+    pub enum SyncTriggerType: Default = OnDemand {
         /// Triggered outside the schedule: a user, the SDK, or an external
         /// automation.
         OnDemand = "on_demand",

@@ -10,7 +10,7 @@ db_enum! {
     /// Corresponds to the `WORKSPACE_ROLE` `PostgreSQL` enum and provides
     /// hierarchical access control for workspace members with clearly defined
     /// capabilities.
-    pub enum WorkspaceRole: Default = Reviewer, "crate::schema::sql_types::WorkspaceRole" {
+    pub enum WorkspaceRole: Default = Reviewer {
         /// Full workspace ownership and management capabilities.
         Owner = "owner",
         /// Can manage members, integrations, and settings, but cannot delete the

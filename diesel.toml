@@ -3,7 +3,10 @@
 [print_schema]
 file = "./crates/nvisy-postgres/src/schema.rs"
 import_types = ["diesel::sql_types::*"]
-custom_type_derives = ["diesel::query_builder::QueryId"]
+custom_type_derives = ["diesel::query_builder::QueryId", "Clone"]
+# The Rust enums are hand-written in nvisy-postgres (types::enums), with docs and
+# wire names the generated ones cannot carry.
+generate_rust_enum_definitions = false
 
 [migrations_directory]
 # The single source of truth for migrations. `embed_migrations!` in

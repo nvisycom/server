@@ -8,7 +8,7 @@ db_enum! {
     /// Corresponds to the `WEBHOOK_STATUS` `PostgreSQL` enum. The user controls
     /// `Enabled` / `Disabled`; `Suspended` is set by the system when a webhook
     /// fails repeatedly, and the user can re-enable it.
-    pub enum WebhookStatus: Default = Enabled, "crate::schema::sql_types::WebhookStatus" {
+    pub enum WebhookStatus: Default = Enabled {
         /// Webhook is enabled and will receive events.
         Enabled = "enabled",
         /// Webhook was disabled by the user.

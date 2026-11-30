@@ -8,7 +8,7 @@ db_enum! {
     /// Corresponds to the `DOCUMENT_KIND` `PostgreSQL` enum. Machine byproducts
     /// (detection audits, review audits, enrichment intermediates) are not
     /// documents — they reference blobs directly from their own tables.
-    pub enum DocumentKind: Default = Original, "crate::schema::sql_types::DocumentKind" {
+    pub enum DocumentKind: Default = Original {
         /// Source document, uploaded or imported.
         Original = "original",
         /// Redacted output produced by a redaction.

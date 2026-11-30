@@ -7,7 +7,7 @@ db_enum! {
     ///
     /// Corresponds to the `WEBHOOK_EVENT` `PostgreSQL` enum and configures which
     /// events a webhook receives.
-    pub enum WebhookEvent = "crate::schema::sql_types::WebhookEvent" {
+    pub enum WebhookEvent {
         /// A new document was created.
         DocumentCreated = "document.created",
         /// A document was updated.

@@ -7,7 +7,7 @@ db_enum! {
     ///
     /// Corresponds to the `SYNC_STATUS` `PostgreSQL` enum and tracks the state of an
     /// individual synchronization run.
-    pub enum SyncStatus: Default = Pending, "crate::schema::sql_types::SyncStatus" {
+    pub enum SyncStatus: Default = Pending {
         /// Sync is queued.
         Pending = "pending",
         /// Sync is in progress.

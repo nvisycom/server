@@ -63,7 +63,6 @@ base64 = { workspace = true, features = [] }
 diesel = { workspace = true, features = ["postgres", "uuid", "ipnet-address", "serde_json", "numeric", "64-column-tables"] }
 diesel_migrations = { workspace = true, features = ["postgres"] }
 diesel-async = { workspace = true, features = ["postgres", "pool", "deadpool", "async-connection-wrapper"] }
-diesel-derive-enum = { workspace = true, features = ["postgres"] }
 deadpool = { workspace = true, features = ["rt_tokio_1"] }
 pgtrgm = { workspace = true, features = ["diesel"] }
 jiff-diesel = { workspace = true, features = ["postgres"] }

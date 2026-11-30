@@ -11,7 +11,7 @@ db_enum! {
     /// extraction. The concrete vendor (the `provider` column, e.g. `openai`) is
     /// orthogonal and stays open; this type is a stable, closed set used to find a
     /// workspace's provider of a given type without decrypting its config.
-    pub enum ProviderType = "crate::schema::sql_types::ProviderType" {
+    pub enum ProviderType {
         /// A language model (chat / completion).
         Llm = "llm",
         /// A named-entity-recognition model (entity extraction).

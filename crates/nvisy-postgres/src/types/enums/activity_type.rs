@@ -7,7 +7,7 @@ db_enum! {
     ///
     /// Corresponds to the `ACTIVITY_TYPE` `PostgreSQL` enum and categorizes the
     /// activities that occur within workspaces for a comprehensive audit trail.
-    pub enum ActivityType = "crate::schema::sql_types::ActivityType" {
+    pub enum ActivityType {
         /// Workspace was created.
         WorkspaceCreated = "workspace.created",
         /// Workspace settings or metadata were updated.

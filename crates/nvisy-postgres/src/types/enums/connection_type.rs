@@ -11,7 +11,7 @@ db_enum! {
     /// transfer-capable — an object store is enumerable and syncs on a timer; a
     /// file service transfers on demand. Inference services are a separate
     /// resource (`workspace_providers`), not a connection.
-    pub enum ConnectionType = "crate::schema::sql_types::ConnectionType" {
+    pub enum ConnectionType {
         /// External object storage (s3, azure, gcs, ...).
         ObjectStore = "object_store",
         /// External file service (`google_drive`, dropbox, ...).
