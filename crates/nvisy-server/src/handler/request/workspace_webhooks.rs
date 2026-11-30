@@ -11,6 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::input::{CreateWebhookInput, UpdateWebhookInput};
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 
 /// Request payload for creating a new workspace webhook.
 #[must_use]
@@ -19,7 +21,8 @@ use crate::domain::input::{CreateWebhookInput, UpdateWebhookInput};
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceWebhook {
     /// Human-readable name for the webhook (1-128 characters).
-    #[garde(length(chars, min = 1, max = 128))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 128), pattern(NonBlank))]
     pub display_name: String,
     /// Detailed description of the webhook's purpose (max 500 characters).
     #[garde(length(chars, max = 500))]
@@ -55,7 +58,8 @@ impl From<CreateWorkspaceWebhook> for CreateWebhookInput {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspaceWebhook {
     /// Updated human-readable name for the webhook (1-128 characters).
-    #[garde(length(chars, min = 1, max = 128))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 1, max = 128), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// Updated description of the webhook's purpose (max 500 characters).
     #[garde(length(chars, max = 500))]

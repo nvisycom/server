@@ -16,6 +16,9 @@ pub type WebhookStream = nvisy_nats::stream::WebhookStream<WebhookJob>;
 /// plaintext signing secret never travels over — or rests in — NATS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebhookJob {
+    /// Identifies this delivery across every attempt, sent to the receiver so it
+    /// can drop a redelivered duplicate.
+    pub delivery_id: Uuid,
     /// The webhook to deliver to.
     pub webhook_id: Uuid,
     /// The workspace the webhook belongs to (the decryption key scope).

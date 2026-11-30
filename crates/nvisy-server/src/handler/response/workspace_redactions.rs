@@ -1,5 +1,6 @@
 //! Redaction response types.
 
+use elide_pipeline::Audit;
 use jiff::Timestamp;
 use nvisy_postgres::model::WorkspaceRedaction as RedactionModel;
 use nvisy_postgres::types::{DetectionId, RedactionId};
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{AccountRef, Page, WorkspaceRef};
+use crate::domain::output::ReviewAudit;
 
 /// Response type for a redaction.
 ///
@@ -58,6 +60,32 @@ impl WorkspaceRedactionResult {
             output_document_id: redaction.output_document_id,
             requested_by,
             created_at: redaction.created_at.into(),
+        }
+    }
+}
+
+/// Response type for a redaction's review audit.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRedactionReview {
+    /// The review audit: the detection's base analysis with the reviewer
+    /// decisions applied and the per-entity redaction outcome recorded. Each
+    /// reviewer event's `by` is the account id of the reviewer who made that
+    /// decision.
+    pub audit: Audit,
+    /// The accounts the audit's reviewer events name, resolved so a client can
+    /// show who decided each one without a lookup. A reviewer who has since left
+    /// the workspace still resolves.
+    pub accounts: Vec<AccountRef>,
+}
+
+impl WorkspaceRedactionReview {
+    /// Creates the response from the review audit and its resolved accounts.
+    #[must_use]
+    pub fn from_output(review: ReviewAudit) -> Self {
+        Self {
+            audit: review.audit,
+            accounts: review.accounts.into_iter().map(AccountRef::from).collect(),
         }
     }
 }

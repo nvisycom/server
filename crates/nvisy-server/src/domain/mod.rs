@@ -21,6 +21,7 @@ mod account_api_tokens;
 mod account_identities;
 mod account_notifications;
 mod config;
+mod detection_decisions;
 mod json;
 mod workspace_activities;
 mod workspace_analytics;

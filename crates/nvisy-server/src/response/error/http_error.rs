@@ -267,6 +267,8 @@ pub enum ErrorKind {
     Conflict,
     /// 413 Payload Too Large - Request body exceeds the allowed size
     PayloadTooLarge,
+    /// 415 Unsupported Media Type - The request body is not in a supported format
+    UnsupportedMediaType,
     /// 429 Too Many Requests - Rate limit exceeded
     TooManyRequests,
 
@@ -350,6 +352,11 @@ impl ErrorKind {
                 "payload_too_large",
                 "Payload too large",
                 StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            Self::UnsupportedMediaType => ErrorResponse::new(
+                "unsupported_media_type",
+                "Unsupported media type",
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
             ),
             Self::TooManyRequests => ErrorResponse::new(
                 "too_many_requests",

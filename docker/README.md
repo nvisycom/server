@@ -140,10 +140,14 @@ Run these from the `docker/` directory. Every command passes
    (`docker compose -f compose.prod.yaml restart server`).
 
 The production compose file starts every service on a private bridge network.
-The server waits for the PostgreSQL, NATS, and RustFS health checks to pass,
-and for the bucket-provisioning init container to finish, before starting.
+Only the server's port is published on the host; PostgreSQL, NATS, and RustFS
+are reachable only inside that network. The server waits for the PostgreSQL,
+NATS, and RustFS health checks to pass, and for the bucket-provisioning init
+container to finish, before starting.
 
 ## Services
+
+Container ports; in the production stack only the server's is published.
 
 | Service    | Port(s)    | Description                      |
 | ---------- | ---------- | -------------------------------- |
@@ -158,8 +162,8 @@ All configuration is provided through environment variables. See
 [`.env.example`](../.env.example) at the repository root for a complete
 reference with defaults and descriptions.
 
-Two settings depend on the deployment topology and default to the
-directly-exposed case:
+Four settings depend on the deployment and default to an open,
+directly-exposed instance:
 
 - `CLIENT_IP_SOURCE` decides where the caller's IP is read from for audit and
   security records. It defaults to `ConnectInfo` (the TCP peer). Behind a reverse
@@ -167,6 +171,14 @@ directly-exposed case:
   source (e.g. `RightmostXForwardedFor`), or the recorded IP is the proxy's.
 - `COOKIE_SECURE` defaults to `true` (session cookies are HTTPS-only). Set it to
   `false` only for local HTTP development.
+- `SIGNED_IN_COOKIE_DOMAIN` is unset by default. Set it to a parent of the API's
+  host (e.g. `example.com` for `api.example.com`) to have sign-in also set a
+  readable `nvisy.signed_in=1` cookie there, so a sibling site can show "Open
+  App" instead of a sign-in link. It holds no secret; the session cookies stay on
+  the API's host.
+- `SIGNUP_ENABLED` defaults to `true`. Set it to `false` once your accounts
+  exist, so no one else can create one by password sign-up or a first OIDC
+  sign-in. `/capabilities/auth` reports it as `signupEnabled`.
 
 ## Key Generation
 

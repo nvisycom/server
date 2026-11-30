@@ -26,6 +26,13 @@ pub const SESSION_COOKIE_NAME: &str = "nvisy.session";
 /// can echo it back in the [`CSRF_HEADER_NAME`] header.
 pub const CSRF_COOKIE_NAME: &str = "nvisy.csrf";
 
+/// Name of the readable cookie that hints a browser is signed in, so sibling
+/// sites under a shared parent domain (a marketing site's header) can tell
+/// without reaching the session. It holds no secret (its value is `1`), the
+/// server never reads it, and it can outlive the session it hints at, so it
+/// only ever steers navigation. Set only when a domain is configured for it.
+pub const SIGNED_IN_COOKIE_NAME: &str = "nvisy.signed_in";
+
 /// Request header a cookie-authenticated client must echo the CSRF token in, for
 /// the double-submit check on state-changing requests.
 pub const CSRF_HEADER_NAME: &str = "x-csrf-token";

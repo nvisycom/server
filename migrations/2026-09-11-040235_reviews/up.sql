@@ -3,11 +3,11 @@
 -- A review is the unit of collaboration on a document: a named discussion (an
 -- author, a title, a stream of comments and timeline events) with a decision-driven
 -- approval lifecycle layered on top. A document has 0..N reviews — none when someone
--- works alone, at most one open at a time when a formal sign-off is wanted. A review
--- is anchored to its document, points at the detection it is currently reviewing and
--- at the redaction it approves (direct columns, not link tables), and its activity
--- (comments, status changes, detection/redaction repoints, assignment, approvals) is
--- one timeline in workspace_review_events.
+-- works alone, and possibly several at once, one per audience. A review is anchored
+-- to its document. Each approval names the redaction it endorses, so sign-off is
+-- always of one concrete, immutable output, and the redaction a quorum approved is
+-- the review's output. Its activity (comments, status changes, assignment,
+-- approvals) is one timeline in workspace_review_events.
 --
 -- This subsystem sits on top of documents, detections, and redactions (all
 -- introduced by earlier migrations).
@@ -30,9 +30,9 @@ COMMENT ON TYPE REVIEW_STATUS IS 'The state of a review: draft, in_review, chang
 
 -- Reviews: a named discussion on a document with an approval lifecycle. A document
 -- has 0..N reviews, which may run concurrently (one per audience). A review is
--- anchored to its document and carries its state, the detection it is currently
--- reviewing, and the redaction it approves as direct columns; its assignees (whose
--- approvals drive sign-off), comments, and timeline events belong to it.
+-- anchored to its document and carries its state and the redaction its quorum
+-- approved; its assignees, their approvals, comments, and timeline events belong
+-- to it.
 CREATE TABLE workspace_reviews (
     -- Primary identifier
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -44,12 +44,9 @@ CREATE TABLE workspace_reviews (
     workspace_id        UUID        NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
     document_id         UUID        NOT NULL,
 
-    -- The detection the review is currently working from, and the redaction it has
-    -- approved as its output. Both are nullable: a draft review may have no detection
-    -- yet, and redaction_id is set only on approval. Re-detecting the document
-    -- repoints detection_id (recorded as a review.redetected event). ON DELETE SET
-    -- NULL keeps the review when a referenced detection or redaction is hard-deleted.
-    detection_id        UUID        DEFAULT NULL REFERENCES workspace_detections (id) ON DELETE SET NULL,
+    -- The redaction the review's quorum approved: its output. Set exactly when the
+    -- review reaches `approved`, and cleared when it leaves that state. ON DELETE SET
+    -- NULL keeps the review when the redaction is hard-deleted.
     redaction_id        UUID        DEFAULT NULL REFERENCES workspace_redactions (id) ON DELETE SET NULL,
 
     -- The account that opened the review. If it is removed, the review goes too.
@@ -63,7 +60,7 @@ CREATE TABLE workspace_reviews (
     -- The review state, and the whole lifecycle: a review opens at `draft`, moves to
     -- `in_review` on submit, through `changes_requested` / `partially_approved`, and
     -- `approved` once enough reviewers approve. State is set by explicit reviewer
-    -- decisions; approvals are the assignees' stamped `approved_at` values.
+    -- decisions; approvals are rows in workspace_review_approvals.
     review_status       REVIEW_STATUS NOT NULL DEFAULT 'draft',
 
     -- Lifecycle timestamps
@@ -92,12 +89,11 @@ CREATE INDEX workspace_reviews_workspace_idx
 -- Keep updated_at current on every row modification.
 SELECT setup_updated_at('workspace_reviews');
 
-COMMENT ON TABLE workspace_reviews IS 'A named discussion on a document with an approval lifecycle (0..N per document, concurrent per audience). Anchored to its document; points at the detection it reviews and the redaction it approves; owns its comments and timeline.';
+COMMENT ON TABLE workspace_reviews IS 'A named discussion on a document with an approval lifecycle (0..N per document, concurrent per audience). Anchored to its document; its output is the redaction its quorum approved; owns its assignees, approvals, comments, and timeline.';
 COMMENT ON COLUMN workspace_reviews.id IS 'Unique review identifier';
 COMMENT ON COLUMN workspace_reviews.workspace_id IS 'Denormalized workspace scope';
 COMMENT ON COLUMN workspace_reviews.document_id IS 'Document under review (a document may have many concurrent reviews, one per audience)';
-COMMENT ON COLUMN workspace_reviews.detection_id IS 'The detection currently under review; NULL before a detection is linked';
-COMMENT ON COLUMN workspace_reviews.redaction_id IS 'The approved redaction output; NULL until approved';
+COMMENT ON COLUMN workspace_reviews.redaction_id IS 'The redaction the quorum approved (the output); set exactly while the review is approved';
 COMMENT ON COLUMN workspace_reviews.author_account_id IS 'Account that opened the review';
 COMMENT ON COLUMN workspace_reviews.display_name IS 'Human-readable title (1-255 chars)';
 COMMENT ON COLUMN workspace_reviews.review_status IS 'Review state and lifecycle (draft/in_review/changes_requested/partially_approved/approved)';
@@ -163,20 +159,13 @@ COMMENT ON COLUMN workspace_review_comments.created_at IS 'Timestamp when the co
 COMMENT ON COLUMN workspace_review_comments.updated_at IS 'Timestamp of the last edit';
 COMMENT ON COLUMN workspace_review_comments.deleted_at IS 'Soft-deletion timestamp; NULL means live';
 
--- Review assignees: the reviewers responsible for a review (0..N), and their
--- approvals. Assignment is metadata (who is responsible) and does not change the
--- review's status. A reviewer approves by stamping `approved_at` on their own row;
--- the review reaches `approved` once the count of stamped rows meets the workspace's
--- min_approvals. Requesting changes or reopening clears every `approved_at` (a
--- pushback invalidates accumulated approvals), so a stamp always means "approved the
--- state as it stands now."
+-- Review assignees: the reviewers responsible for a review (0..N). Assignment is
+-- metadata (who is responsible) and does not change the review's status; an
+-- assignee's approval is a row in workspace_review_approvals.
 CREATE TABLE workspace_review_assignees (
     review_id   UUID NOT NULL REFERENCES workspace_reviews (id) ON DELETE CASCADE,
     account_id  UUID NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
-    -- When this reviewer approved the review in its current state; NULL means
-    -- assigned but not yet approved.
-    approved_at TIMESTAMPTZ DEFAULT NULL,
     PRIMARY KEY (review_id, account_id)
 );
 
@@ -184,30 +173,63 @@ CREATE TABLE workspace_review_assignees (
 CREATE INDEX workspace_review_assignees_account_idx
     ON workspace_review_assignees (account_id);
 
-COMMENT ON TABLE workspace_review_assignees IS 'The reviewers assigned to a review (many-to-many, 0..N) and their approvals (approved_at). Approval is reached when the count of stamped rows meets the workspace min_approvals.';
+COMMENT ON TABLE workspace_review_assignees IS 'The reviewers assigned to a review (many-to-many, 0..N). Their approvals are in workspace_review_approvals.';
 COMMENT ON COLUMN workspace_review_assignees.review_id IS 'The review';
 COMMENT ON COLUMN workspace_review_assignees.account_id IS 'The assigned reviewer';
-COMMENT ON COLUMN workspace_review_assignees.approved_at IS 'When this reviewer approved the current state; NULL means not yet approved. Cleared on request-changes/reopen';
 COMMENT ON COLUMN workspace_review_assignees.created_at IS 'When the reviewer was assigned';
+
+-- Review approvals: an assignee's approval of one specific redaction of the
+-- review's document. A redaction is immutable (one detection and its edits at the
+-- time it was made), so an approval always endorses exactly the output the reviewer
+-- saw. The review reaches `approved` once as many assignees as the workspace's
+-- min_approvals approve the same redaction. At most one approval per assignee:
+-- approving another redaction moves it. Requesting changes or reopening deletes the
+-- review's approvals; unassigning a reviewer, or hard-deleting the redaction,
+-- deletes theirs.
+CREATE TABLE workspace_review_approvals (
+    -- The approving assignee, referenced as their assignee row: unassigning the
+    -- reviewer deletes their approval with it.
+    review_id           UUID        NOT NULL,
+    account_id          UUID        NOT NULL,
+
+    -- The redaction this approval endorses. Hard-deleting it deletes the approval.
+    redaction_id        UUID        NOT NULL REFERENCES workspace_redactions (id) ON DELETE CASCADE,
+
+    -- When the assignee approved it.
+    approved_at         TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
+
+    PRIMARY KEY (review_id, account_id),
+    CONSTRAINT workspace_review_approvals_assignee_fkey FOREIGN KEY (review_id, account_id)
+        REFERENCES workspace_review_assignees (review_id, account_id) ON DELETE CASCADE
+);
+
+-- A review's approvals per redaction (backs the quorum count).
+CREATE INDEX workspace_review_approvals_redaction_idx
+    ON workspace_review_approvals (review_id, redaction_id);
+
+COMMENT ON TABLE workspace_review_approvals IS 'An assignee approval of one specific redaction; the review is approved once min_approvals assignees approve the same redaction.';
+COMMENT ON COLUMN workspace_review_approvals.review_id IS 'The review';
+COMMENT ON COLUMN workspace_review_approvals.account_id IS 'The approving assignee';
+COMMENT ON COLUMN workspace_review_approvals.redaction_id IS 'The redaction this approval endorses';
+COMMENT ON COLUMN workspace_review_approvals.approved_at IS 'When the assignee approved it';
 
 -- Kind of a review timeline event (a non-message entry in a review's stream): the
 -- lifecycle (opened, renamed, submitted, changes requested, approved, reopened) and
--- the surrounding workflow (detection repoints, assignment changes). The approved
--- event's target carries the output redaction id.
+-- the surrounding workflow (assignment changes). The approved event's target
+-- carries the approved redaction id.
 -- Comments are the message entries; these are everything else in the one timeline.
 CREATE TYPE REVIEW_EVENT_KIND AS ENUM (
-    'review.opened',            -- The review was opened (target holds the initial detection id, if any)
+    'review.opened',            -- The review was opened
     'review.renamed',           -- The review's display name was changed
-    'review.redetected',        -- The review was repointed at a newer detection (target holds it)
     'review.assigned',          -- The review was assigned to a reviewer
     'review.unassigned',        -- A reviewer was unassigned
     'review.submitted',         -- The review was submitted (or resubmitted) for review
     'review.changes_requested', -- A reviewer requested changes
-    'review.approved',          -- A reviewer approved (its target holds the output redaction id)
+    'review.approved',          -- A reviewer approved (its target holds the approved redaction id)
     'review.reopened'           -- An approved review was reopened (back to in_review)
 );
 
-COMMENT ON TYPE REVIEW_EVENT_KIND IS 'The kind of a non-message entry in a review timeline: the lifecycle (opened, renamed, submitted, changes_requested, approved, reopened) and the workflow (detection linked, assigned/unassigned).';
+COMMENT ON TYPE REVIEW_EVENT_KIND IS 'The kind of a non-message entry in a review timeline: the lifecycle (opened, renamed, submitted, changes_requested, approved, reopened) and the workflow (assigned/unassigned).';
 
 -- Review timeline events: the non-message entries in a review's stream. Immutable —
 -- an event is a fact that happened, so there is no update or soft-delete; deleting
@@ -229,8 +251,8 @@ CREATE TABLE workspace_review_events (
     -- (the transition still happened).
     actor_account_id    UUID        DEFAULT NULL REFERENCES accounts (id) ON DELETE SET NULL,
 
-    -- Event-specific detail, when any: the new name for a rename, the linked
-    -- detection/redaction id, or the assignee for an assign. NULL otherwise.
+    -- Event-specific detail, when any: the new name for a rename, the approved
+    -- redaction id, or the assignee for an assign. NULL otherwise.
     target              JSONB       DEFAULT NULL,
     CONSTRAINT workspace_review_events_target_size CHECK (target IS NULL OR length(target::TEXT) <= 8192),
 
@@ -242,12 +264,12 @@ CREATE TABLE workspace_review_events (
 CREATE INDEX workspace_review_events_review_idx
     ON workspace_review_events (review_id, created_at);
 
-COMMENT ON TABLE workspace_review_events IS 'An immutable non-message entry in a review timeline: the lifecycle (opened, renamed, verified, reopened) and the sign-off workflow (detection/redaction linked, assigned/unassigned).';
+COMMENT ON TABLE workspace_review_events IS 'An immutable non-message entry in a review timeline: the lifecycle (opened, renamed, submitted, changes_requested, approved, reopened) and the workflow (assigned/unassigned).';
 COMMENT ON COLUMN workspace_review_events.id IS 'Unique event identifier';
 COMMENT ON COLUMN workspace_review_events.review_id IS 'Review this event belongs to';
-COMMENT ON COLUMN workspace_review_events.kind IS 'What happened (review.opened/renamed/redetected, review.assigned/unassigned, review.submitted/changes_requested/approved/reopened)';
+COMMENT ON COLUMN workspace_review_events.kind IS 'What happened (review.opened/renamed, review.assigned/unassigned, review.submitted/changes_requested/approved/reopened)';
 COMMENT ON COLUMN workspace_review_events.actor_account_id IS 'Account that performed the action; null if that account was removed';
-COMMENT ON COLUMN workspace_review_events.target IS 'Event-specific detail (the new name, a linked id, an assignee); NULL when none';
+COMMENT ON COLUMN workspace_review_events.target IS 'Event-specific detail (the new name, the approved redaction id, an assignee); NULL when none';
 COMMENT ON COLUMN workspace_review_events.created_at IS 'Timestamp when the event happened';
 
 -- Review lifecycle events feed the event sinks; each value is added by this

@@ -32,7 +32,7 @@ use crate::response::CookieConfig;
 pub use crate::service::auth::{
     AccountProvisioner, AuthIssuer, AuthKeys, AuthKeysConfig, CallbackOutcome, ConsumedFlow,
     OidcAuthorization, OidcConfig, OidcConfigured, OidcError, OidcIdentity, OidcPurpose,
-    OidcService, PasswordService, RedirectKind, SignInService,
+    OidcService, PasswordService, RedirectKind, SignInService, SignupConfig,
 };
 pub(crate) use crate::service::auth::{OidcStateBucket, ReauthProofBucket};
 pub use crate::service::avatar::{
@@ -145,6 +145,10 @@ pub struct ServiceState {
     // Session-cookie policy (the `Secure` attribute) for browser clients.
     pub cookie: CookieConfig,
 
+    // Sign-up policy, held by the sign-in service and the OIDC account
+    // provisioner, and reported by the auth capabilities.
+    pub signup: SignupConfig,
+
     // Workspace-purge policy (the soft-delete grace window), consumed by the
     // purge worker at spawn. Not an extractor, so it is skipped.
     #[from_ref(skip)]
@@ -243,7 +247,12 @@ impl ServiceState {
         let password = PasswordService::new();
         let user_agent_parser = UserAgentParser::new();
         let issuer = AuthIssuer::new(session_keys.clone(), user_agent_parser.clone());
-        let sign_in = SignInService::new(infra.postgres.clone(), password.clone(), issuer);
+        let sign_in = SignInService::new(
+            infra.postgres.clone(),
+            password.clone(),
+            issuer,
+            args.signup,
+        );
 
         let service_state = Self {
             infra,
@@ -265,6 +274,7 @@ impl ServiceState {
             user_agent_parser,
             upload: args.upload,
             cookie: args.cookie,
+            signup: args.signup,
             purge_config: args.purge,
         };
 

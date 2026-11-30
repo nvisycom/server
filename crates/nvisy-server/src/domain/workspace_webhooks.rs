@@ -13,7 +13,7 @@ use nvisy_postgres::query::WorkspaceWebhookRepository;
 use nvisy_postgres::types::{CursorPage, CursorPagination, TimeCursor, WithAccountRef};
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use nvisy_webhook::WebhookService;
-use nvisy_webhook::provider::{WebhookContext, WebhookRequest, WebhookResponse};
+use nvisy_webhook::provider::{WebhookContext, WebhookPayload, WebhookRequest, WebhookResponse};
 use url::Url;
 use uuid::Uuid;
 
@@ -261,13 +261,8 @@ impl WorkspaceWebhookService {
             context = context.with_metadata(payload);
         }
 
-        let mut webhook_request = WebhookRequest::new(
-            url,
-            "webhook:test",
-            "This is a test webhook delivery",
-            context,
-        )
-        .with_secret(secret);
+        let mut webhook_request =
+            WebhookRequest::new(url, WebhookPayload::test(context)).with_secret(secret);
         let headers = webhook.parsed_headers();
         if !headers.is_empty() {
             webhook_request =

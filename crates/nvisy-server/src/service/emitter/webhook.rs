@@ -99,6 +99,7 @@ impl WebhookEmitter {
         let mut first_error = None;
         for webhook in &webhooks {
             let job = WebhookJob {
+                delivery_id: Uuid::now_v7(),
                 webhook_id: webhook.id,
                 workspace_id,
                 event,

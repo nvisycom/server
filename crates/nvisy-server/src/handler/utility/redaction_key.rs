@@ -57,9 +57,12 @@ impl JsonSchema for RedactionKey {
         schemars::json_schema!({
             "type": "string",
             "format": "byte",
-            "description": "A 32-byte key, base64-encoded.",
+            "description": "A 32-byte key, base64-encoded with padding.",
             "minLength": 44,
             "maxLength": 44,
+            // 32 bytes encode to 43 characters and one `=`; the last character
+            // carries 2 bits of the final byte and 4 zero bits.
+            "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
         })
     }
 }

@@ -26,14 +26,21 @@ impl WorkspaceAnalyticsService {
         Self { postgres }
     }
 
-    /// A workspace's stored-file and detection-health snapshot.
+    /// A workspace's stored-file and detection-health snapshot. Detection health
+    /// covers detections started in `[from, to)`, each bound applied only when
+    /// given; storage is the workspace's live files now.
     ///
     /// # Errors
     ///
     /// - A database error if the connection or query fails.
-    pub async fn snapshot(&self, workspace_id: Uuid) -> Result<AnalyticsSnapshot> {
+    pub async fn snapshot(
+        &self,
+        workspace_id: Uuid,
+        from: Option<Timestamp>,
+        to: Option<Timestamp>,
+    ) -> Result<AnalyticsSnapshot> {
         let mut conn = self.postgres.get_connection().await?;
-        Ok(conn.snapshot(workspace_id).await?)
+        Ok(conn.snapshot(workspace_id, from, to).await?)
     }
 
     /// A workspace's detection activity per day between `from` and `to`.

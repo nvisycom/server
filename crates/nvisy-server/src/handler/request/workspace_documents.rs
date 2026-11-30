@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domain::input::ListDocumentsInput;
+use crate::extract::normalize::trimmed_opt;
+use crate::extract::validators::NonBlank;
 use crate::handler::utility::DocumentHash;
 use crate::service::format_modality;
 
@@ -23,7 +25,8 @@ use crate::service::format_modality;
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspaceDocument {
     /// New display name for the document.
-    #[garde(length(chars, min = 1, max = 255))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// Updated metadata.
     pub metadata: Option<serde_json::Value>,

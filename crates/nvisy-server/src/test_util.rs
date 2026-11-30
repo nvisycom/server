@@ -34,7 +34,7 @@ use crate::middleware::{OpenApiConfig, RouterOpenApiExt, UploadConfig};
 use crate::response::CookieConfig;
 use crate::service::{
     AuthKeys, AuthKeysConfig, CryptoConfig, CryptoService, EngineConfig, FileConnectorsConfig,
-    HealthConfig, IntegrationConfig, OidcConfig, ServiceState,
+    HealthConfig, IntegrationConfig, OidcConfig, ServiceState, SignupConfig,
 };
 use crate::worker::purge::PurgeConfig;
 
@@ -89,13 +89,25 @@ impl TestApp {
     /// Panics if any container fails to start or the service state cannot be
     /// assembled — a test cannot proceed otherwise.
     pub async fn spawn() -> Self {
+        Self::spawn_with(|_| {}).await
+    }
+
+    /// Like [`spawn`](Self::spawn), but lets `configure` adjust the
+    /// [`ServiceArgs`] before the state is assembled, for a test that needs a
+    /// non-default deployment setting.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any container fails to start or the service state cannot be
+    /// assembled.
+    pub async fn spawn_with(configure: impl FnOnce(&mut ServiceArgs)) -> Self {
         // The build future is large (it constructs the whole `ServiceArgs` and
         // `ServiceState` across several awaits); box it so a test holding a
         // `TestApp::spawn().await` does not inherit that size.
-        Box::pin(Self::spawn_inner()).await
+        Box::pin(Self::spawn_inner(configure)).await
     }
 
-    async fn spawn_inner() -> Self {
+    async fn spawn_inner(configure: impl FnOnce(&mut ServiceArgs)) -> Self {
         let db = TestDatabase::start().await;
         let nats = TestNats::start().await;
         let s3 = TestBlobStore::start().await;
@@ -110,7 +122,7 @@ impl TestApp {
 
         // The key configs go unused by `assemble` (the built services above are
         // injected), so their defaults are placeholders.
-        let args = ServiceArgs {
+        let mut args = ServiceArgs {
             postgres: db.client.config().clone(),
             nats: nats.client.config().clone(),
             s3: s3.config.clone(),
@@ -124,7 +136,9 @@ impl TestApp {
             oidc: OidcConfig::default(),
             upload: UploadConfig::default(),
             cookie: CookieConfig::default(),
+            signup: SignupConfig::default(),
         };
+        configure(&mut args);
 
         let webhook = ReqwestClient::default().into_service();
         let state = ServiceState::assemble(args, webhook, crypto, keys.clone())

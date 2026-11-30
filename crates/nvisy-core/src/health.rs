@@ -12,8 +12,9 @@ use serde::Serialize;
 
 use crate::TRACING_TARGET;
 
-/// Operational status of a service component.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// Operational status of a service component, ordered from best to worst, so the
+/// worst of several is their `max`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[derive(Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -34,28 +35,19 @@ impl HealthStatus {
         matches!(self, Self::Healthy)
     }
 
-    /// Aggregates per-component results into an overall status: [`Unhealthy`]
-    /// when there are no components or none are healthy, [`Healthy`] when all
-    /// are, and [`Degraded`] otherwise.
+    /// Aggregates per-component results into an overall status: the worst
+    /// component status, or [`Unhealthy`] when there are no components. Every
+    /// component is a dependency the server needs, so one being down makes the
+    /// whole server unhealthy.
     ///
     /// [`Unhealthy`]: Self::Unhealthy
-    /// [`Healthy`]: Self::Healthy
-    /// [`Degraded`]: Self::Degraded
     #[must_use]
     pub fn from_components(components: &[ComponentHealth]) -> Self {
-        if components.is_empty() {
-            return Self::Unhealthy;
-        }
-
-        let healthy = components.iter().filter(|c| c.status.is_healthy()).count();
-
-        if healthy == 0 {
-            Self::Unhealthy
-        } else if healthy == components.len() {
-            Self::Healthy
-        } else {
-            Self::Degraded
-        }
+        components
+            .iter()
+            .map(|component| component.status)
+            .max()
+            .unwrap_or(Self::Unhealthy)
     }
 }
 
@@ -168,10 +160,25 @@ mod tests {
     }
 
     #[test]
-    fn some_healthy_is_degraded() {
+    fn one_unhealthy_component_is_unhealthy() {
         let components = [
             ComponentHealth::healthy("a"),
             ComponentHealth::unhealthy("b"),
+        ];
+        assert_eq!(
+            HealthStatus::from_components(&components),
+            HealthStatus::Unhealthy
+        );
+    }
+
+    #[test]
+    fn one_degraded_component_is_degraded() {
+        let components = [
+            ComponentHealth::healthy("a"),
+            ComponentHealth {
+                name: "b".into(),
+                status: HealthStatus::Degraded,
+            },
         ];
         assert_eq!(
             HealthStatus::from_components(&components),

@@ -13,7 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::extract::validators::{validate_non_blank, validate_non_blank_opt};
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 use crate::response::{ErrorKind, Result};
 
 /// Request payload for creating a new workspace.
@@ -26,7 +27,8 @@ use crate::response::{ErrorKind, Result};
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspace {
     /// Display name of the workspace (2-32 characters).
-    #[garde(length(min = 2, max = 32, chars), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(min = 2, max = 32, chars), pattern(NonBlank))]
     pub display_name: String,
     /// Optional handle. Derived from the display name when omitted.
     pub handle: Option<Handle>,
@@ -85,7 +87,8 @@ impl CreateWorkspace {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspace {
     /// New display name for the workspace (2-32 characters).
-    #[garde(length(min = 2, max = 32, chars), custom(validate_non_blank_opt))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(min = 2, max = 32, chars), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// New description for the workspace (max 500 characters).
     #[garde(length(max = 500, chars))]

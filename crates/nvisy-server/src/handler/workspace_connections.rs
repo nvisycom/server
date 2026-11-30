@@ -25,7 +25,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::domain;
 use crate::domain::output::ConnectionCheck;
-use crate::extract::{Authorized, Json, Path, Query, ValidateJson, markers};
+use crate::extract::{Authorized, Json, OptionalBody, Path, Query, ValidateJson, markers};
 use crate::handler::request::{
     CreateWorkspaceConnection, CursorPagination, UpdateWorkspaceConnection,
     WorkspaceConnectionPathParams, WorkspaceConnectionsQuery, WorkspacePickerTokenRequest,
@@ -280,7 +280,7 @@ async fn mint_picker_token(
     Path(path_params): Path<WorkspaceConnectionPathParams>,
     // Optional body: a picker that names a resource per `authenticate` command
     // (OneDrive) sends `{ resource }`; single-token pickers send no body.
-    request: Option<ValidateJson<WorkspacePickerTokenRequest>>,
+    OptionalBody(request): OptionalBody<ValidateJson<WorkspacePickerTokenRequest>>,
 ) -> Result<(HeaderMap, Json<WorkspacePickerToken>)> {
     tracing::debug!(target: TRACING_TARGET, "Minting picker token");
     let resource = request.and_then(|ValidateJson(body)| body.resource);

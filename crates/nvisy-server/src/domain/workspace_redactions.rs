@@ -1,6 +1,5 @@
 //! Redaction domain service: redacting a detection, and reading redactions back.
 
-use elide_pipeline::Audit;
 use elide_pipeline::entity::EditSet;
 use elide_pipeline::governance::policy::Policy;
 use elide_pipeline::provider::KeyConfig;
@@ -9,7 +8,8 @@ use nvisy_postgres::model::{
     WorkspaceDetection as WorkspaceDetectionModel, WorkspaceDocument, WorkspaceRedaction,
 };
 use nvisy_postgres::query::{
-    WorkspaceBlobRepository, WorkspaceDocumentRepository, WorkspaceRedactionRepository,
+    AccountRepository, DetectionEditRepository, WorkspaceBlobRepository,
+    WorkspaceDocumentRepository, WorkspaceRedactionRepository,
 };
 use nvisy_postgres::types::{
     CursorPage, CursorPagination, DocumentKind, RedactionFilter, TimeCursor, WithAccountRef,
@@ -17,7 +17,8 @@ use nvisy_postgres::types::{
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
-use crate::domain::WorkspaceDetectionService;
+use crate::domain::output::ReviewAudit;
+use crate::domain::{WorkspaceDetectionService, detection_decisions};
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
 use crate::service::{ArtifactReader, ArtifactWriter, EngineService, StagedBlob, event};
@@ -39,6 +40,8 @@ pub struct WorkspaceRedactionService {
 /// for the slow analysis and staging work.
 struct RedactInputs {
     detection: WorkspaceDetectionModel,
+    /// The detection's reviewer decisions, each with its author, in stored order.
+    edits: Vec<(Uuid, EditSet)>,
     /// The detection's input document.
     document: WorkspaceDocument,
     /// The input document's backing blob (for its extension and byte access).
@@ -78,7 +81,8 @@ impl WorkspaceRedactionService {
     }
 
     /// Redacts a detection: applies its pinned policies to its stored analysis,
-    /// with the detection's accumulated reviewer edits layered on first, and
+    /// with the detection's reviewer decisions layered on first, each under the
+    /// reviewer who set it, and
     /// commits the redacted document, the review audit, and the redaction row
     /// together. A detection can be redacted more than once.
     ///
@@ -105,7 +109,7 @@ impl WorkspaceRedactionService {
         key: Option<KeyConfig>,
     ) -> Result<WorkspaceRedaction> {
         let inputs = self.preflight(workspace.id, detection_id).await?;
-        let staged = self.produce(origin, workspace, &inputs, key).await?;
+        let staged = self.produce(workspace, &inputs, key).await?;
         self.commit(origin, workspace, &inputs, staged).await
     }
 
@@ -155,8 +159,15 @@ impl WorkspaceRedactionService {
         let audit_blob = conn.find_blob_by_id(audit_blob_id).await?.ok_or_else(|| {
             ErrorKind::NotFound.with_message("The analysis for this detection has been deleted")
         })?;
+        let edits = detection_decisions::decode(
+            conn.list_detection_edits(detection.id)
+                .await?
+                .into_iter()
+                .map(|row| row.item),
+        )?;
         Ok(RedactInputs {
             detection,
+            edits,
             document,
             source_blob,
             audit_blob,
@@ -169,7 +180,6 @@ impl WorkspaceRedactionService {
     /// held.
     async fn produce(
         &self,
-        origin: event::EventOrigin<'_>,
         workspace: &Workspace,
         inputs: &RedactInputs,
         key: Option<KeyConfig>,
@@ -180,30 +190,18 @@ impl WorkspaceRedactionService {
         // detection analysis immutable and re-redactable.
         let mut reviewed = self
             .reader
-            .load_audit(&self.engine, workspace.id, &inputs.audit_blob)
+            .load_audit(workspace.id, &inputs.audit_blob)
             .await?;
 
-        // Layer the detection's accumulated reviewer edits onto the working audit's
-        // report before redaction. The edits are persisted on the detection (not passed
-        // per request), so they survive between redactions. Both validation and landing
-        // are report-relative (an unknown target, a self-contradiction, or an edit naming
-        // a part of the wrong modality → 400, via `EditError`'s `From` impl), so a
-        // reviewer is never told a decision took effect when the document says otherwise.
-        // `apply` is fallible in its own right: some landing failures (a modality
-        // mismatch) surface only when the edit lands. A malformed stored edit-set is a
-        // 500, not a redaction against a silently dropped edit.
-        if let Some(stored) = &inputs.detection.edit_set {
-            let edits: EditSet =
-                serde_json::from_value(stored.as_value().clone()).map_err(|err| {
-                    ErrorKind::InternalServerError
-                        .with_message("The detection's stored edits are malformed")
-                        .with_context(err.to_string())
-                })?;
-            edits.validate(&reviewed.report)?;
-            // The requester applies the stored edits, so the review records them as
-            // the reviewer.
-            edits.apply(&mut reviewed.report, &origin.account_id.to_string())?;
-        }
+        // Layer the detection's reviewer decisions onto the working audit's report
+        // before redaction, each under the reviewer who set it, so every audit event
+        // names the person who made that decision. The decisions persist on the
+        // detection (not per request), so they survive between redactions. They are
+        // checked together before any lands (an unknown target or a contradiction is
+        // a 400), so a reviewer is never told a decision took effect when the document
+        // says otherwise; a malformed stored decision is a 500, not a redaction
+        // against a silently dropped edit.
+        detection_decisions::apply(&mut reviewed.report, &inputs.edits)?;
 
         // The bytes can be purged between the blob lookup and this read (the
         // reaper released them as their window passed); that is the same "source
@@ -426,15 +424,21 @@ impl WorkspaceRedactionService {
     }
 
     /// Loads a redaction's review audit: the detection analysis with the
-    /// reviewer's edits applied and the per-entity redaction outcome recorded.
-    /// The connection is released before the object-store load.
+    /// reviewer decisions applied and the per-entity redaction outcome recorded,
+    /// with the accounts its reviewer events name. The connection is released
+    /// before the object-store load.
     ///
     /// # Errors
     ///
     /// - `NotFound` if the redaction does not exist in the workspace, or its
     ///   review audit has been reclaimed.
     /// - A storage, crypto, or engine error if loading the audit fails.
-    pub async fn review_audit(&self, workspace_id: Uuid, redaction_id: Uuid) -> Result<Audit> {
+    /// - A database error if a connection or a query fails.
+    pub async fn review_audit(
+        &self,
+        workspace_id: Uuid,
+        redaction_id: Uuid,
+    ) -> Result<ReviewAudit> {
         let review_blob = {
             let mut conn = self.postgres.get_connection().await?;
             let redaction = find_redaction(&mut conn, workspace_id, redaction_id).await?;
@@ -442,9 +446,13 @@ impl WorkspaceRedactionService {
                 .resolve_review_blob(&mut conn, &redaction)
                 .await?
         };
-        self.reader
-            .load_audit(&self.engine, workspace_id, &review_blob)
-            .await
+        let audit = self.reader.load_audit(workspace_id, &review_blob).await?;
+        let reviewers = detection_decisions::reviewers(&audit.report);
+        let accounts = {
+            let mut conn = self.postgres.get_connection().await?;
+            conn.find_account_refs(&reviewers).await?
+        };
+        Ok(ReviewAudit { audit, accounts })
     }
 }
 

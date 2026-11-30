@@ -64,14 +64,13 @@ where
             return Ok(None);
         }
 
-        // Otherwise delegate to axum's optional JSON extraction, which still
-        // distinguishes no Content-Type (`None`) from a present-but-broken body
-        // (wrong content-type or malformed JSON → error). A broken body is
-        // propagated as our `Error`, not silently treated as absent.
+        // A non-empty body is present, so it must be JSON: a missing or wrong
+        // Content-Type and malformed JSON are all rejected, never read as absent
+        // (a body sent without its Content-Type would otherwise be ignored).
         let req = Request::from_parts(parts, Body::from(bytes));
-        <AxumJson<T> as OptionalFromRequest<S>>::from_request(req, state)
+        <AxumJson<T> as FromRequest<S>>::from_request(req, state)
             .await
-            .map(|opt| opt.map(|AxumJson(value)| Self(value)))
+            .map(|AxumJson(value)| Some(Self(value)))
             .map_err(Into::into)
     }
 }
@@ -106,7 +105,7 @@ impl From<JsonRejection> for Error {
                     ))
             }
             JsonRejection::MissingJsonContentType(_) => {
-                ErrorKind::BadRequest
+                ErrorKind::UnsupportedMediaType
                     .with_message("Invalid content type")
                     .with_context("Request must have Content-Type header set to 'application/json'. Include the header: Content-Type: application/json")
             }
@@ -198,6 +197,26 @@ mod tests {
         assert!(
             optional("{").await.is_err(),
             "malformed JSON is still rejected"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_without_a_content_type_is_rejected_not_absent() {
+        let request = Request::builder()
+            .body(Body::from(r#"{"acceptInvite": false}"#))
+            .unwrap();
+        let extracted =
+            <Json<Payload> as OptionalFromRequest<()>>::from_request(request, &()).await;
+        let Err(error) = extracted else {
+            panic!("a present body needs its JSON content type");
+        };
+        assert_eq!(error.kind(), ErrorKind::UnsupportedMediaType);
+
+        let empty = Request::builder().body(Body::empty()).unwrap();
+        let extracted = <Json<Payload> as OptionalFromRequest<()>>::from_request(empty, &()).await;
+        assert!(
+            extracted.unwrap().is_none(),
+            "no body at all is still absent"
         );
     }
 }

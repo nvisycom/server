@@ -50,11 +50,12 @@ pub struct WorkspaceStorageKindEntry {
     pub total_bytes: i64,
 }
 
-/// Detection health for a workspace.
+/// Detection health for a workspace, over the requested window (all time when
+/// none was given).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceDetectionAnalytics {
-    /// Total number of detections.
+    /// Number of detections started in the window.
     pub total: i64,
     /// Per-status breakdown, one entry per detection status (zero-filled), in a
     /// stable order.

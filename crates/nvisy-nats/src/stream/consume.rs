@@ -101,7 +101,10 @@ impl<S: EventStream> EventSubscriber<S> {
         let mut tasks: JoinSet<()> = JoinSet::new();
 
         loop {
+            // Biased so a fired cancellation wins over a free permit: unbiased, the
+            // loop would start another pull about half the time it should stop.
             let permit = tokio::select! {
+                biased;
                 () = cancel.cancelled() => break,
                 // Reap finished tasks so the set stays bounded by what is in flight.
                 Some(_) = tasks.join_next() => continue,

@@ -11,7 +11,11 @@ use uuid::Uuid;
 
 use super::WebhookContext;
 
-/// A webhook delivery request.
+/// The event a test delivery carries.
+const TEST_EVENT: &str = "webhook:test";
+
+/// A webhook delivery request: the [`WebhookPayload`] to send, and where and how
+/// to send it.
 ///
 /// This is the input to the delivery client, assembled at delivery time from a
 /// webhook's current configuration. It is never serialized onto NATS (the queued
@@ -19,16 +23,10 @@ use super::WebhookContext;
 /// without ever crossing — or resting in — the message stream.
 #[derive(Debug, Clone)]
 pub struct WebhookRequest {
-    /// Unique identifier for this request.
-    pub request_id: Uuid,
     /// The webhook endpoint URL.
     pub url: Url,
-    /// The event type that triggered this webhook delivery.
-    pub event: String,
-    /// Human-readable message describing the event.
-    pub message: String,
-    /// Additional context about the event.
-    pub context: WebhookContext,
+    /// The payload sent as the JSON body, signed when a secret is set.
+    pub payload: WebhookPayload,
     /// Custom headers to include in the request.
     pub headers: HashMap<String, String>,
     /// Optional request timeout (uses client default if not set).
@@ -38,34 +36,17 @@ pub struct WebhookRequest {
 }
 
 impl WebhookRequest {
-    /// Creates a new webhook request.
-    pub fn new(
-        url: Url,
-        event: impl Into<String>,
-        message: impl Into<String>,
-        context: WebhookContext,
-    ) -> Self {
+    /// Creates a request delivering `payload` to `url`, with no custom headers,
+    /// the client's default timeout, and no signature.
+    #[must_use]
+    pub fn new(url: Url, payload: WebhookPayload) -> Self {
         Self {
-            request_id: Uuid::now_v7(),
             url,
-            event: event.into(),
-            message: message.into(),
-            context,
+            payload,
             headers: HashMap::new(),
             timeout: None,
             secret: None,
         }
-    }
-
-    /// Creates a test request for webhook testing.
-    #[must_use]
-    pub fn test(url: Url, webhook_id: Uuid, workspace_id: Uuid) -> Self {
-        Self::new(
-            url,
-            "webhook:test",
-            "This is a test webhook delivery",
-            WebhookContext::test(webhook_id, workspace_id),
-        )
     }
 
     /// Sets the request timeout.
@@ -95,30 +76,23 @@ impl WebhookRequest {
         self.secret = Some(Secret::new(secret.into()));
         self
     }
-
-    /// Creates a payload from this request without consuming it.
-    #[must_use]
-    pub fn to_payload(&self) -> WebhookPayload {
-        WebhookPayload {
-            event: self.event.clone(),
-            message: self.message.clone(),
-            context: self.context.clone(),
-            timestamp: Timestamp::now(),
-        }
-    }
 }
 
-/// The webhook payload structure sent to webhook endpoints.
+/// The webhook payload sent to an endpoint as the JSON body.
 ///
-/// This payload is signed with HMAC-SHA256 when a webhook secret is configured.
+/// This payload is signed with HMAC-SHA256 when a webhook secret is configured,
+/// so every field, the delivery id included, is covered by the signature.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct WebhookPayload {
+    /// Identifies the delivery: the same on every attempt, so a receiver can
+    /// drop a retried duplicate. Also sent as the `X-Webhook-Delivery-Id`
+    /// header.
+    pub delivery_id: Uuid,
+
     /// The event type that triggered this webhook delivery.
     pub event: String,
-
-    /// Human-readable message describing the event.
-    pub message: String,
 
     /// Additional context about the event.
     pub context: WebhookContext,
@@ -128,42 +102,59 @@ pub struct WebhookPayload {
     pub timestamp: Timestamp,
 }
 
+impl WebhookPayload {
+    /// Creates the payload of delivery `delivery_id` for `event`, timestamped now.
+    #[must_use]
+    pub fn new(delivery_id: Uuid, event: impl Into<String>, context: WebhookContext) -> Self {
+        Self {
+            delivery_id,
+            event: event.into(),
+            context,
+            timestamp: Timestamp::now(),
+        }
+    }
+
+    /// Creates a test delivery's payload: the `webhook:test` event with `context`,
+    /// as a delivery of its own.
+    #[must_use]
+    pub fn test(context: WebhookContext) -> Self {
+        Self::new(Uuid::now_v7(), TEST_EVENT, context)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_request_creation() {
+    fn a_request_carries_its_payload() {
         let webhook_id = Uuid::now_v7();
         let workspace_id = Uuid::now_v7();
         let resource_id = Uuid::now_v7();
+        let delivery_id = Uuid::now_v7();
         let url = Url::parse("https://example.com/webhook").unwrap();
 
         let context = WebhookContext::new(webhook_id, workspace_id, resource_id);
-        let request = WebhookRequest::new(
-            url.clone(),
-            "file:created",
-            "A new file was created",
-            context,
-        );
+        let payload = WebhookPayload::new(delivery_id, "file:created", context);
+        let request = WebhookRequest::new(url.clone(), payload);
 
         assert_eq!(request.url, url);
-        assert_eq!(request.event, "file:created");
-        assert_eq!(request.context.webhook_id, webhook_id);
+        assert_eq!(request.payload.delivery_id, delivery_id);
+        assert_eq!(request.payload.event, "file:created");
+        assert_eq!(request.payload.context.webhook_id, webhook_id);
         assert!(request.timeout.is_none());
     }
 
     #[test]
-    fn test_request_to_payload() {
+    fn a_test_payload_is_its_own_delivery() {
         let webhook_id = Uuid::now_v7();
         let workspace_id = Uuid::now_v7();
-        let url = Url::parse("https://example.com/webhook").unwrap();
 
-        let request = WebhookRequest::test(url, webhook_id, workspace_id);
-        let payload = request.to_payload();
+        let first = WebhookPayload::test(WebhookContext::test(webhook_id, workspace_id));
+        let second = WebhookPayload::test(WebhookContext::test(webhook_id, workspace_id));
 
-        assert_eq!(payload.event, "webhook:test");
-        assert_eq!(payload.context.webhook_id, webhook_id);
-        assert_eq!(payload.context.workspace_id, workspace_id);
+        assert_eq!(first.event, "webhook:test");
+        assert_eq!(first.context.workspace_id, workspace_id);
+        assert_ne!(first.delivery_id, second.delivery_id);
     }
 }

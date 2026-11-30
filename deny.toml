@@ -42,17 +42,18 @@ ignore = [
     # Remove once `little_exif` moves off the affected `quick-xml`.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
-    # Timing variability in `crypto-bigint`'s constant-time operations, patched
-    # in >= 0.7.6. The workspace's own 0.7.x copy is updated to 0.7.6; this
-    # ignore covers the remaining 0.5.5 copy, which has no patched release on the
-    # 0.5.x line. It is pulled transitively by `aws-sigv4` (through the AWS SDK)
-    # and by `elliptic-curve` / `p256` / `p384` (through `openidconnect`), none of
-    # which have moved to the 0.7.x line, so there is no workspace-level fix. Our
-    # exposure is limited: the AWS path signs our own outbound requests, and the
-    # openidconnect path verifies provider-issued OIDC tokens with public keys —
-    # neither operates on attacker-chosen secrets on a shared host. Remove once
-    # those dependencies move to `crypto-bigint` >= 0.7.6.
-    "RUSTSEC-2026-0387",
+    # Incorrect scalar multiplication in `curve25519-dalek`'s AVX-512 backend,
+    # patched in >= 5.1.0. The workspace's own 5.x copy is updated to 5.1.0;
+    # this ignore covers the remaining 4.1.3 copy, which has no patched release
+    # on the 4.x line. It is pulled by `ed25519-dalek` 2 through `nkeys` (from
+    # `async-nats`), whose latest releases have not moved to 5.x. On 4.0.0 to
+    # 4.1.3 the affected backend is only built by a nightly compiler, which
+    # then selects it at runtime on a CPU with `avx512ifma` and `avx512vl`; no
+    # cfg is needed. We build on stable (nightly only runs rustfmt), which
+    # never builds it. A move to nightly builds must first set
+    # `--cfg curve25519_dalek_backend="serial"`. Remove once `nkeys` moves to
+    # `curve25519-dalek` 5.
+    "RUSTSEC-2026-0620",
     # `chrono` is unmaintained (no vulnerability). We call it only in the cron
     # schedule bridge, because `croner` works on chrono datetimes, and it is also
     # pulled transitively by `oauth2`, `openidconnect`, and `object_store`, so

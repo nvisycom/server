@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::input::{CreateProviderInput, UpdateProviderInput};
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 use crate::service::ProviderConfig;
 
 /// Path parameters for provider operations.
@@ -28,7 +30,8 @@ pub struct WorkspaceProviderPathParams {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceProvider {
     /// Human-readable provider display name.
-    #[garde(length(min = 1, max = 255, chars))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(min = 1, max = 255, chars), pattern(NonBlank))]
     pub display_name: String,
     /// Whether the provider is enabled. Omit to default to active; set `false` to
     /// create it disabled.
@@ -55,7 +58,8 @@ impl From<CreateWorkspaceProvider> for CreateProviderInput {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspaceProvider {
     /// Human-readable provider display name.
-    #[garde(length(min = 1, max = 255, chars))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(min = 1, max = 255, chars), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// Whether the provider is enabled. Omit to leave unchanged.
     pub is_active: Option<bool>,

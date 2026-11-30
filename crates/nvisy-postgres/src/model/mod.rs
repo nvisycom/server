@@ -13,6 +13,7 @@ mod workspace_blobs;
 mod workspace_connection_schedule;
 mod workspace_connection_syncs;
 mod workspace_connections;
+mod workspace_detection_edits;
 mod workspace_detection_jobs;
 mod workspace_detection_policy_versions;
 mod workspace_detections;
@@ -49,6 +50,7 @@ pub use workspace_connection_syncs::{NewWorkspaceConnectionSync, WorkspaceConnec
 pub use workspace_connections::{
     NewWorkspaceConnection, UpdateWorkspaceConnection, WorkspaceConnection,
 };
+pub use workspace_detection_edits::{NewDetectionDecision, WorkspaceDetectionEdit};
 pub use workspace_detection_jobs::{NewWorkspaceDetectionJob, WorkspaceDetectionJob};
 pub use workspace_detection_policy_versions::DetectionPolicyVersion;
 pub use workspace_detections::{
@@ -68,7 +70,7 @@ pub use workspace_review_comments::{
     NewWorkspaceReviewComment, UpdateWorkspaceReviewComment, WorkspaceReviewComment,
 };
 pub use workspace_review_events::{NewWorkspaceReviewEvent, WorkspaceReviewEvent};
-pub use workspace_review_links::NewReviewAssignee;
+pub use workspace_review_links::{NewReviewAssignee, WorkspaceReviewApproval};
 pub use workspace_reviews::{NewWorkspaceReview, UpdateWorkspaceReview, WorkspaceReview};
 pub use workspace_webhooks::{NewWorkspaceWebhook, UpdateWorkspaceWebhook, WorkspaceWebhook};
 pub use workspaces::{NewWorkspace, UpdateWorkspace, Workspace};

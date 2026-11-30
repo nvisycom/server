@@ -5,6 +5,9 @@ use nvisy_postgres::types::Handle;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::extract::normalize::trimmed_opt;
+use crate::extract::validators::NonBlank;
+
 /// Request payload for login.
 #[must_use]
 #[derive(Debug, Serialize, Deserialize, Validate, JsonSchema)]
@@ -32,7 +35,8 @@ pub struct Signup {
     pub username: Handle,
 
     /// Optional display name of the account.
-    #[garde(length(chars, min = 2, max = 32))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 2, max = 32), pattern(NonBlank))]
     pub display_name: Option<String>,
 
     /// Email address of the account.

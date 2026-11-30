@@ -10,8 +10,9 @@ services:
     image: postgres:18
     container_name: nvisy-postgres
     restart: unless-stopped
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+    # No host ports: the server reaches PostgreSQL over the internal network at
+    # postgres:5432. Reach it from the host through `docker compose exec` or an
+    # SSH tunnel rather than publishing it.
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-nvisy}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
@@ -36,9 +37,8 @@ services:
     image: nats:2.14.2-alpine
     container_name: nvisy-nats
     restart: unless-stopped
-    ports:
-      - "${NATS_PORT:-4222}:4222"
-      - "${NATS_MONITOR_PORT:-8222}:8222"
+    # No host ports: the server reaches NATS over the internal network at
+    # nats:4222, and the monitoring endpoint (8222) stays internal too.
     # Clients authenticate with NATS_TOKEN; the server presents the same token.
     command:
       - "-c"
@@ -195,6 +195,10 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       CORS_MAX_AGE: ${CORS_MAX_AGE:-1h}
       HEALTH_CACHE_DURATION: ${HEALTH_CACHE_DURATION:-30s}
+      CLIENT_IP_SOURCE: ${CLIENT_IP_SOURCE:-ConnectInfo}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      SIGNED_IN_COOKIE_DOMAIN: ${SIGNED_IN_COOKIE_DOMAIN:-}
+      SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
       RUST_LOG: ${RUST_LOG:-info}
       RUST_BACKTRACE: ${RUST_BACKTRACE:-0}
     # The auth key pair, the encryption key, and engine.toml. The image runs as

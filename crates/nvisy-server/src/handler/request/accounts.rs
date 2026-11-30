@@ -6,7 +6,8 @@ use nvisy_postgres::types::Handle;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::extract::validators::{validate_display_name_format, validate_non_blank_opt};
+use crate::extract::normalize::trimmed_opt;
+use crate::extract::validators::{NonBlank, validate_display_name_format};
 
 /// Request payload to update an account's profile.
 ///
@@ -21,9 +22,10 @@ pub struct UpdateAccount {
     /// New account handle.
     pub username: Option<Handle>,
     /// New display name (2-32 characters).
+    #[serde(default, deserialize_with = "trimmed_opt")]
     #[garde(
         length(chars, min = 2, max = 32),
-        custom(validate_non_blank_opt),
+        pattern(NonBlank),
         custom(validate_display_name_format)
     )]
     pub display_name: Option<String>,

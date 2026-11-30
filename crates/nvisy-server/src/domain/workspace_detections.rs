@@ -12,17 +12,21 @@
 //!
 //! [`find`]: WorkspaceDetectionService::find
 
+use std::collections::HashMap;
+
 use elide_pipeline::entity::EditSet;
 use elide_pipeline::governance::policy::Policy;
 use elide_pipeline::provider::DocumentContext;
 use elide_pipeline::{ArtifactSet, Audit};
 use nvisy_postgres::model::{
-    NewWorkspaceDetection, NewWorkspaceDetectionJob, WorkspaceDetection as WorkspaceDetectionModel,
+    NewDetectionDecision, NewWorkspaceDetection, NewWorkspaceDetectionJob,
+    WorkspaceDetection as WorkspaceDetectionModel,
 };
 use nvisy_postgres::query::{
-    DetectionDocuments, DetectionListRow, DetectionPolicyVersionRepository, EditWriteOutcome,
-    OutboxRepository, WorkspaceDetectionRepository, WorkspaceDocumentRepository,
-    WorkspacePolicyRepository, WorkspacePolicyVersionRepository,
+    DetectionDocuments, DetectionEditRepository, DetectionListRow,
+    DetectionPolicyVersionRepository, EditWriteOutcome, OutboxRepository,
+    WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspacePolicyRepository,
+    WorkspacePolicyVersionRepository,
 };
 use nvisy_postgres::types::{
     AccountRefRow, CursorPage, CursorPagination, DetectionFilter, DetectionStatus, Json, TimeCursor,
@@ -30,17 +34,24 @@ use nvisy_postgres::types::{
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
+use crate::domain::detection_decisions;
 use crate::domain::input::{CreateDetectionInput, DerivedPolicyInput, DetectionSourceInput};
 use crate::domain::json::{encode, parse_policy_definition};
 use crate::domain::output::{CreatedDetection, FoundDetection};
 use crate::domain::workspace_policies::resolve_derived_policy;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
-use crate::service::{ArtifactReader, DetectionQueue, EngineService, event};
+use crate::service::{ArtifactReader, DetectionQueue, event};
 use crate::worker::detection::DetectionJob;
 
 /// Tracing target for detection domain operations.
 const TRACING_TARGET: &str = "nvisy_server::domain::detection";
+
+/// The largest reviewer decision accepted, as compact JSON. The column allows
+/// 64 KiB of `jsonb` text, which prints a space after every `:` and `,`; that
+/// grows compact JSON by at most half (`,1` becomes `, 1`), so this bound keeps
+/// any accepted decision within the column's.
+const MAX_DECISION_BYTES: usize = 40 * 1024;
 
 /// The detection to commit, bundling the row and the analysis-job inputs that
 /// [`commit_detection`] persists in one transaction.
@@ -71,7 +82,7 @@ enum CommitPolicies {
 ///
 /// Holds the Postgres client (acquiring its own connection per call), the detection
 /// queue (to broadcast the initial status and wake the outbox drainer after a create
-/// commits), and the blob reader + engine (to load a detection's base analysis when
+/// commits), and the blob reader (to load a detection's base analysis when
 /// validating reviewer edits against it). Resolved per request from [`ServiceState`].
 ///
 /// [`ServiceState`]: crate::service::ServiceState
@@ -80,36 +91,26 @@ pub struct WorkspaceDetectionService {
     postgres: PgClient,
     detection: DetectionQueue,
     reader: ArtifactReader,
-    engine: EngineService,
 }
 
 impl WorkspaceDetectionService {
     /// Creates a [`WorkspaceDetectionService`] over its clients.
     #[must_use]
-    pub fn new(
-        postgres: PgClient,
-        detection: DetectionQueue,
-        reader: ArtifactReader,
-        engine: EngineService,
-    ) -> Self {
+    pub fn new(postgres: PgClient, detection: DetectionQueue, reader: ArtifactReader) -> Self {
         Self {
             postgres,
             detection,
             reader,
-            engine,
         }
     }
 
-    /// Starts a detection for a document: validates the request synchronously,
-    /// snapshots the retention override from the request, and commits the detection
-    /// row, its start event, its review thread, and its analysis job in one
-    /// transaction, then broadcasts `Pending` and wakes the drainer.
-    ///
     /// Starts a detection over a document, against named policies or a label list.
     ///
     /// Validates the document and every named policy synchronously, or finds or
-    /// creates the derived policy for a label list, then commits and enqueues the
-    /// detection. An idempotency key that matches an existing detection replays it
+    /// creates the derived policy for a label list, and snapshots the retention
+    /// override from the request. Then commits the detection row, its start event,
+    /// and its analysis job in one transaction, broadcasts `Pending`, and wakes the
+    /// drainer. An idempotency key that matches an existing detection replays it
     /// instead of creating a new one.
     ///
     /// # Errors
@@ -200,6 +201,7 @@ impl WorkspaceDetectionService {
                 documents: DetectionDocuments {
                     input: Some(document.display_name),
                 },
+                edits: Vec::new(),
             },
             created: true,
         })
@@ -306,9 +308,7 @@ impl WorkspaceDetectionService {
                 .resolve_audit_blob(&mut conn, &detection)
                 .await?
         };
-        self.reader
-            .load_audit(&self.engine, workspace_id, &blob)
-            .await
+        self.reader.load_audit(workspace_id, &blob).await
     }
 
     /// Loads a detection's enrichment intermediates (an image's OCR layout, an
@@ -334,23 +334,22 @@ impl WorkspaceDetectionService {
                 .resolve_intermediates_blob(&mut conn, &detection)
                 .await?
         };
-        self.reader
-            .load_intermediates(&self.engine, workspace_id, &blob)
-            .await
+        self.reader.load_intermediates(workspace_id, &blob).await
     }
 
-    /// Persists a detection's accumulated reviewer edits (`edit_set`) under an
-    /// optimistic-concurrency guard, the manual corrections layered over the base
-    /// analysis at redact time. Passing `None` clears them. `expected_rev` is the
-    /// `edit_set_rev` the caller read; the write lands only if it still matches. The
-    /// edits live on the detection so they survive between redactions and a solo user
-    /// keeps their work without opening a review.
+    /// Replaces a detection's reviewer edits under an optimistic-concurrency guard:
+    /// the manual corrections layered over the base analysis at redact time.
+    /// Passing `None` clears them. `expected_rev` is the `edit_set_rev` the caller
+    /// read; the write lands only if it still matches. The edits live on the
+    /// detection so they survive between redactions and a solo user keeps their
+    /// work without opening a review.
     ///
-    /// The edits are validated against the detection's base analysis before being
-    /// stored — an edit naming an unknown target or the wrong modality is rejected
-    /// here (`BadRequest`), so an invalid set is never persisted to wedge a later
-    /// redaction. The trial apply records `account_id` as the reviewer. Clearing
-    /// (no edits) needs no analysis and skips this.
+    /// The edits are stored one decision each, credited to the reviewer who set
+    /// it: a decision this write leaves unchanged keeps its author, and a new or
+    /// changed one is credited to `account_id`. Before storing, the edits are
+    /// validated against the detection's base analysis and trial-applied exactly
+    /// as a redaction would apply them, so an invalid set is never persisted to
+    /// wedge a later redaction. Clearing needs no analysis and skips this.
     ///
     /// # Errors
     ///
@@ -358,7 +357,8 @@ impl WorkspaceDetectionService {
     ///   has been reclaimed.
     /// - `Conflict` if the detection has no analysis yet, or `expected_rev` is stale
     ///   (a concurrent edit won).
-    /// - `BadRequest` if the edits do not validate against the base analysis.
+    /// - `BadRequest` if the edits do not validate against the base analysis, or a
+    ///   single decision is too large to store.
     /// - A database error if a connection or the query fails.
     pub async fn set_edits(
         &self,
@@ -368,28 +368,23 @@ impl WorkspaceDetectionService {
         expected_rev: i32,
         edits: Option<EditSet>,
     ) -> Result<WorkspaceDetectionModel> {
-        // Validate the edits against the detection's base analysis before storing. An
-        // unknown target, a self-contradiction, or an edit naming the wrong modality
-        // is rejected now rather than silently stored to fail a later redaction. This
-        // is the same report-relative check the redact path applies.
-        if let Some(edits) = &edits {
-            let detection = self.find(workspace_id, detection_id).await?;
-            let mut audit = self.load_base_audit(workspace_id, &detection).await?;
-            edits.validate(&audit.report)?;
-            // Trial-apply on the loaded audit to surface landing failures validation
-            // alone does not (e.g. a modality mismatch); the audit is then discarded.
-            edits.apply(&mut audit.report, &account_id.to_string())?;
-        }
+        let decisions = match &edits {
+            None => Vec::new(),
+            Some(edits) => {
+                self.prepare_decisions(workspace_id, detection_id, account_id, edits)
+                    .await?
+            }
+        };
 
         let mut conn = self.postgres.get_connection().await?;
-        // The postgres layer stores the edit-set opaquely as raw JSON (it has no
-        // dependency on the engine's `EditSet` type), so encode to a value here.
-        let edit_set = edits
-            .as_ref()
-            .map(|edits| encode(edits, "detection edits").map(Json::from_raw))
-            .transpose()?;
         match conn
-            .set_detection_edits(workspace_id, detection_id, expected_rev, edit_set)
+            .replace_detection_edits(
+                workspace_id,
+                detection_id,
+                account_id,
+                expected_rev,
+                decisions,
+            )
             .await?
         {
             EditWriteOutcome::Updated(detection) => Ok(*detection),
@@ -400,9 +395,63 @@ impl WorkspaceDetectionService {
         }
     }
 
+    /// Splits `edits` into the decisions to store, after checking they apply to the
+    /// detection's base analysis as a redaction would apply them: under each
+    /// decision's author, keeping a stored decision's author when it is unchanged.
+    async fn prepare_decisions(
+        &self,
+        workspace_id: Uuid,
+        detection_id: Uuid,
+        account_id: Uuid,
+        edits: &EditSet,
+    ) -> Result<Vec<NewDetectionDecision>> {
+        let detection = self.find(workspace_id, detection_id).await?;
+        let stored: HashMap<String, (Uuid, serde_json::Value)> = {
+            let mut conn = self.postgres.get_connection().await?;
+            conn.list_detection_edits(detection.id)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    let edit = row.item;
+                    (
+                        edit.decision_key,
+                        (edit.account_id, edit.edit.as_value().clone()),
+                    )
+                })
+                .collect()
+        };
+
+        let mut decisions = Vec::new();
+        let mut attributed = Vec::new();
+        for decision in detection_decisions::split(edits)? {
+            let value = encode(&decision.edits, "detection edit")?;
+            if value.to_string().len() > MAX_DECISION_BYTES {
+                return Err(
+                    ErrorKind::BadRequest.with_message("A reviewer edit is too large to store")
+                );
+            }
+            let author = match stored.get(&decision.key) {
+                Some((author, stored)) if *stored == value => *author,
+                _ => account_id,
+            };
+            attributed.push((author, decision.edits));
+            decisions.push(NewDetectionDecision {
+                decision_key: decision.key,
+                edit: Json::from_raw(value),
+            });
+        }
+
+        // The set as sent is checked first: splitting keeps only the last of two
+        // edits answering one question, which would hide their contradiction.
+        let mut audit = self.load_base_audit(workspace_id, &detection).await?;
+        edits.validate(&audit.report)?;
+        detection_decisions::apply(&mut audit.report, &attributed)?;
+        Ok(decisions)
+    }
+
     /// Loads a detection's base analysis (its [`Audit`]), for validating reviewer
     /// edits against its report. Resolves the audit blob under a short-lived
-    /// connection, then decodes it with the engine (no connection held across the
+    /// connection, then restores it from storage (no connection held across the
     /// object-store round-trip).
     ///
     /// [`Audit`]: elide_pipeline::Audit
@@ -422,9 +471,7 @@ impl WorkspaceDetectionService {
             let mut conn = self.postgres.get_connection().await?;
             self.reader.resolve_audit_blob(&mut conn, detection).await?
         };
-        self.reader
-            .load_audit(self.engine.engine(), workspace_id, &audit_blob)
-            .await
+        self.reader.load_audit(workspace_id, &audit_blob).await
     }
 
     /// Loads the exact policy definitions a detection was analyzed with, from the
@@ -554,16 +601,31 @@ async fn found_detection(
     workspace_id: Uuid,
     detection_id: Uuid,
 ) -> Result<FoundDetection> {
+    // One read-only snapshot, so a concurrent save cannot pair the row's
+    // `edit_set_rev` with decisions written after it: a client sending back what
+    // it read must not trip the revision guard.
     let found = conn
-        .find_detection_with_trigger(workspace_id, detection_id)
-        .await?
-        .ok_or_else(|| Error::not_found(Resource::Detection))?;
-    let documents = conn
-        .detection_document_names(workspace_id, &found.item)
+        .build_transaction()
+        .read_only()
+        .repeatable_read()
+        .run(async |conn| {
+            let Some(found) = conn
+                .find_detection_with_trigger(workspace_id, detection_id)
+                .await?
+            else {
+                return Ok::<_, nvisy_postgres::Error>(None);
+            };
+            let documents = conn
+                .detection_document_names(workspace_id, &found.item)
+                .await?;
+            let edits = conn.list_detection_edits(found.item.id).await?;
+            Ok(Some(FoundDetection {
+                detection: found.item,
+                trigger: found.account,
+                documents,
+                edits,
+            }))
+        })
         .await?;
-    Ok(FoundDetection {
-        detection: found.item,
-        trigger: found.account,
-        documents,
-    })
+    found.ok_or_else(|| Error::not_found(Resource::Detection))
 }

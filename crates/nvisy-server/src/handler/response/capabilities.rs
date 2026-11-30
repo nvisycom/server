@@ -131,17 +131,21 @@ pub struct FormatCapabilities {
     pub formats: Vec<SupportedFormat>,
 }
 
-/// The sign-in methods this deployment offers.
+/// The sign-in methods this deployment offers, and whether it accepts sign-ups.
 ///
 /// Lets a client render the login screen without probing: one ordered list of
 /// the identity providers a person can sign in with — `password`, plus exactly
 /// the OIDC providers (`google`, `microsoft`, ...) whose apps are configured on
-/// the server. This is pre-authentication reference data, so the endpoint is
-/// unauthenticated.
+/// the server — and whether new accounts can be created. This is
+/// pre-authentication reference data, so the endpoint is unauthenticated.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthCapabilities {
     /// The available sign-in methods, in the order a client should present them:
     /// `password` first, then each configured OIDC provider.
     pub methods: Vec<IdentityProvider>,
+    /// Whether new accounts can be created, by password sign-up or by a first
+    /// sign-in with an OIDC provider. When `false`, only existing accounts can
+    /// sign in, so a client should hide its sign-up form.
+    pub signup_enabled: bool,
 }

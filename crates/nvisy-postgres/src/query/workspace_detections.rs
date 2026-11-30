@@ -20,18 +20,6 @@ use crate::types::{
 };
 use crate::{Error, PgConnection, Result, schema};
 
-/// The outcome of a guarded `edit_set` write.
-#[derive(Debug, Clone)]
-pub enum EditWriteOutcome {
-    /// The write landed; carries the updated detection (with the bumped revision).
-    Updated(Box<WorkspaceDetection>),
-    /// The detection exists but its `edit_set_rev` no longer matches the expected
-    /// one — a concurrent edit won, so this write was not applied.
-    Stale,
-    /// No live detection matches in the workspace.
-    Absent,
-}
-
 /// Resolved display name of a detection's input document.
 ///
 /// `None` when the document has been removed (e.g. by retention). Redacted
@@ -51,6 +39,13 @@ diesel::alias!(schema::workspace_documents as artifact_outputs: ArtifactOutputs)
 fn detection_error() -> _ {
     schema::workspace_detections::metadata
         .retrieve_as_text("error")
+        .nullable()
+}
+
+#[diesel::dsl::auto_type]
+fn detection_tags() -> _ {
+    schema::workspace_detections::metadata
+        .retrieve_as_object("tags")
         .nullable()
 }
 
@@ -111,6 +106,10 @@ pub struct DetectionSummary {
     #[diesel(select_expression = detection_error())]
     #[diesel(select_expression_type = detection_error)]
     pub error: Option<String>,
+    /// Free-form tags, without loading the rest of the metadata.
+    #[diesel(select_expression = detection_tags())]
+    #[diesel(select_expression_type = detection_tags)]
+    pub tags: Option<Json<Vec<String>>>,
     /// Whether an intermediate artifact is retained.
     #[diesel(select_expression = retained_intermediate())]
     #[diesel(select_expression_type = retained_intermediate)]
@@ -273,25 +272,6 @@ pub trait WorkspaceDetectionRepository {
         detection_id: Uuid,
         updates: UpdateWorkspaceDetection,
     ) -> impl Future<Output = Result<bool>> + Send;
-
-    /// Sets a live detection's accumulated reviewer edits (`edit_set`), scoped to its
-    /// workspace, under an optimistic-concurrency guard. `expected_rev` is the
-    /// `edit_set_rev` the caller read; the write proceeds and bumps the revision only
-    /// if it still matches. Pass `Some` to store the edits, `None` to clear them.
-    ///
-    /// Returns [`EditWriteOutcome::Updated`] with the new row, [`Stale`] when the
-    /// detection exists but its revision has moved on (a concurrent edit won), or
-    /// [`Absent`] when no live detection matches.
-    ///
-    /// [`Stale`]: EditWriteOutcome::Stale
-    /// [`Absent`]: EditWriteOutcome::Absent
-    fn set_detection_edits(
-        &mut self,
-        workspace_id: Uuid,
-        detection_id: Uuid,
-        expected_rev: i32,
-        edit_set: Option<Json<serde_json::Value>>,
-    ) -> impl Future<Output = Result<EditWriteOutcome>> + Send;
 }
 
 impl WorkspaceDetectionRepository for PgConnection {
@@ -333,56 +313,6 @@ impl WorkspaceDetectionRepository for PgConnection {
             .returning(WorkspaceDetection::as_returning())
             .get_result(self)
             .await?)
-    }
-
-    async fn set_detection_edits(
-        &mut self,
-        workspace_id: Uuid,
-        detection_id: Uuid,
-        expected_rev: i32,
-        edit_set: Option<Json<serde_json::Value>>,
-    ) -> Result<EditWriteOutcome> {
-        use schema::workspace_detections::{self, dsl};
-
-        // Update only when the revision still matches, bumping it so the next writer's
-        // stale guard trips. The whole read-decide-write is one statement, so it is
-        // atomic against a concurrent edit without a separate lock.
-        let updated: Option<WorkspaceDetection> = diesel::update(
-            workspace_detections::table
-                .filter(dsl::id.eq(detection_id))
-                .filter(dsl::workspace_id.eq(workspace_id))
-                .filter(dsl::deleted_at.is_null())
-                .filter(dsl::edit_set_rev.eq(expected_rev)),
-        )
-        .set((
-            dsl::edit_set.eq(edit_set),
-            dsl::edit_set_rev.eq(dsl::edit_set_rev + 1),
-        ))
-        .returning(WorkspaceDetection::as_returning())
-        .get_result(self)
-        .await
-        .optional()?;
-
-        if let Some(detection) = updated {
-            return Ok(EditWriteOutcome::Updated(Box::new(detection)));
-        }
-
-        // No row updated: either the detection is gone (Absent) or its revision moved
-        // on (Stale). A scoped existence check separates the two.
-        let exists: bool = diesel::select(diesel::dsl::exists(
-            workspace_detections::table
-                .filter(dsl::id.eq(detection_id))
-                .filter(dsl::workspace_id.eq(workspace_id))
-                .filter(dsl::deleted_at.is_null()),
-        ))
-        .get_result(self)
-        .await?;
-
-        Ok(if exists {
-            EditWriteOutcome::Stale
-        } else {
-            EditWriteOutcome::Absent
-        })
     }
 
     async fn find_workspace_detection_by_id(
@@ -703,7 +633,7 @@ mod tests {
     use crate::model::{NewWorkspaceDetection, UpdateWorkspaceDetection};
     use crate::query::WorkspaceDetectionRepository;
     use crate::test_util::TestDatabase;
-    use crate::types::DetectionStatus;
+    use crate::types::{DetectionMetadata, DetectionStatus};
 
     #[tokio::test]
     async fn claim_transitions_pending_and_honors_a_fresh_lease() -> anyhow::Result<()> {
@@ -935,6 +865,48 @@ mod tests {
                 .await?
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cursor_list_projects_detection_tags() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_document().await;
+        let mut conn = db.client.get_connection().await?;
+
+        let mut tagged =
+            NewWorkspaceDetection::test(seeded.workspace_id, seeded.account_id, seeded.document_id);
+        tagged.metadata = Some(Json::encode(&DetectionMetadata {
+            tags: Some(vec!["finance".into(), "q3".into()]),
+            ..Default::default()
+        }));
+        let tagged = conn.create_workspace_detection(tagged).await?;
+        let untagged = conn
+            .create_workspace_detection(NewWorkspaceDetection::test(
+                seeded.workspace_id,
+                seeded.account_id,
+                seeded.document_id,
+            ))
+            .await?;
+
+        let page = conn
+            .cursor_list_workspace_detections(
+                seeded.workspace_id,
+                CursorPagination::new(50),
+                &DetectionFilter::default(),
+            )
+            .await?;
+        let tags_of = |id| {
+            page.items
+                .iter()
+                .find(|row| row.detection.id == id)
+                .and_then(|row| row.detection.tags.as_ref().map(Json::or_default))
+        };
+        assert_eq!(
+            tags_of(tagged.id),
+            Some(vec!["finance".to_owned(), "q3".to_owned()])
+        );
+        assert_eq!(tags_of(untagged.id), None);
         Ok(())
     }
 
@@ -1378,59 +1350,6 @@ mod tests {
                 .any(|b| b.id == blob.id),
             "an unreferenced, expired intermediate blob is due for purge"
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn set_detection_edits_is_guarded_by_revision() -> anyhow::Result<()> {
-        use crate::query::EditWriteOutcome;
-        use crate::types::Json;
-
-        let db = TestDatabase::start().await;
-        let seeded = db.seed_document().await;
-        let mut conn = db.client.get_connection().await?;
-
-        let detection = conn
-            .create_workspace_detection(NewWorkspaceDetection::test(
-                seeded.workspace_id,
-                seeded.account_id,
-                seeded.document_id,
-            ))
-            .await?;
-        assert_eq!(detection.edit_set_rev, 0, "a new detection starts at rev 0");
-
-        let edits = || Some(Json::from_raw(serde_json::json!({ "v": 1 })));
-
-        // A write at the current revision lands and bumps the revision.
-        let first = conn
-            .set_detection_edits(seeded.workspace_id, detection.id, 0, edits())
-            .await?;
-        let EditWriteOutcome::Updated(updated) = first else {
-            panic!("expected the write to land");
-        };
-        assert_eq!(updated.edit_set_rev, 1);
-
-        // A second write at the now-stale revision 0 is rejected, nothing changes.
-        let stale = conn
-            .set_detection_edits(seeded.workspace_id, detection.id, 0, edits())
-            .await?;
-        assert!(matches!(stale, EditWriteOutcome::Stale));
-
-        // A write at the current revision 1 lands again.
-        let next = conn
-            .set_detection_edits(seeded.workspace_id, detection.id, 1, None)
-            .await?;
-        let EditWriteOutcome::Updated(cleared) = next else {
-            panic!("expected the write to land");
-        };
-        assert_eq!(cleared.edit_set_rev, 2);
-        assert!(cleared.edit_set.is_none(), "None clears the edits");
-
-        // A write against a detection that does not exist reports Absent.
-        let absent = conn
-            .set_detection_edits(seeded.workspace_id, uuid::Uuid::now_v7(), 0, edits())
-            .await?;
-        assert!(matches!(absent, EditWriteOutcome::Absent));
         Ok(())
     }
 }

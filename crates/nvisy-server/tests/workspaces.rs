@@ -8,6 +8,7 @@
 
 use nvisy_postgres::types::WorkspaceRole;
 use nvisy_server::test_util::TestApp;
+use serde_json::{Value, json};
 
 /// A state-changing request (DELETE) as an owner succeeds — and does so with a
 /// bearer token and no CSRF header, proving bearer transport is CSRF-exempt.
@@ -44,4 +45,39 @@ async fn delete_workspace_as_reviewer_is_forbidden() {
         .await;
 
     response.assert_status_forbidden();
+}
+
+/// A renamed workspace's display name is stored trimmed, so its length rules
+/// match the database's, and a whitespace-only name is rejected with a 400.
+#[tokio::test]
+async fn update_workspace_trims_the_display_name() {
+    let app = TestApp::spawn().await;
+    let (owner, workspace) = app.workspace_owner().await;
+    let path = format!("/workspaces/{workspace}");
+
+    let response = app
+        .server()
+        .patch(&path)
+        .authorization_bearer(&owner.jwt)
+        .json(&json!({ "displayName": "  Renamed \t" }))
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.json::<Value>()["displayName"], "Renamed");
+
+    // Padded to three characters, but one once trimmed: below the minimum of two.
+    let response = app
+        .server()
+        .patch(&path)
+        .authorization_bearer(&owner.jwt)
+        .json(&json!({ "displayName": " a " }))
+        .await;
+    response.assert_status_bad_request();
+
+    let response = app
+        .server()
+        .patch(&path)
+        .authorization_bearer(&owner.jwt)
+        .json(&json!({ "displayName": "    " }))
+        .await;
+    response.assert_status_bad_request();
 }

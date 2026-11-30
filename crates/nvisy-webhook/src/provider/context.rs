@@ -6,6 +6,7 @@ use uuid::Uuid;
 /// Contextual data included with webhook payloads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct WebhookContext {
     /// Unique identifier for the webhook configuration that triggered this delivery.
     pub webhook_id: Uuid,

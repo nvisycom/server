@@ -2,7 +2,9 @@
 
 use aide::OperationOutput;
 use aide::generate::GenContext;
-use aide::openapi::{MediaType, Operation, Response as OpenApiResponse};
+use aide::openapi::{
+    MediaType, Operation, Response as OpenApiResponse, StatusCode as OpenApiStatusCode,
+};
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -54,5 +56,15 @@ impl OperationOutput for AvatarImage {
             .content
             .insert(AVATAR_CONTENT_TYPE.to_owned(), MediaType::default());
         Some(response)
+    }
+
+    fn inferred_responses(
+        ctx: &mut GenContext,
+        operation: &mut Operation,
+    ) -> Vec<(Option<OpenApiStatusCode>, OpenApiResponse)> {
+        Self::operation_response(ctx, operation)
+            .map(|response| (Some(OpenApiStatusCode::Code(200)), response))
+            .into_iter()
+            .collect()
     }
 }

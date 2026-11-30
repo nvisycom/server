@@ -9,8 +9,8 @@ use uuid::Uuid;
 pub struct WebhookResponse {
     /// Unique identifier for this response.
     pub response_id: Uuid,
-    /// Request ID this response corresponds to.
-    pub request_id: Uuid,
+    /// The delivery this response answers.
+    pub delivery_id: Uuid,
     /// HTTP status code from the webhook endpoint (0 if request failed before response).
     pub status_code: u16,
     /// Timestamp when the request was initiated.
@@ -22,10 +22,10 @@ pub struct WebhookResponse {
 impl WebhookResponse {
     /// Creates a new webhook response.
     #[must_use]
-    pub fn new(request_id: Uuid, status_code: u16, started_at: Timestamp) -> Self {
+    pub fn new(delivery_id: Uuid, status_code: u16, started_at: Timestamp) -> Self {
         Self {
             response_id: Uuid::now_v7(),
-            request_id,
+            delivery_id,
             status_code,
             started_at,
             finished_at: Timestamp::now(),
@@ -51,12 +51,12 @@ mod tests {
 
     #[test]
     fn test_success_response() {
-        let request_id = Uuid::new_v4();
+        let delivery_id = Uuid::new_v4();
         let started_at = Timestamp::now();
-        let response = WebhookResponse::new(request_id, 200, started_at);
+        let response = WebhookResponse::new(delivery_id, 200, started_at);
 
         assert!(response.is_success());
-        assert_eq!(response.request_id, request_id);
+        assert_eq!(response.delivery_id, delivery_id);
         assert_eq!(response.status_code, 200);
     }
 

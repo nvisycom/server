@@ -2,7 +2,7 @@
 
 use elide_pipeline::entity::AuditHash;
 use elide_pipeline::file::Document;
-use elide_pipeline::{ArtifactSet, Audit, Engine};
+use elide_pipeline::{ArtifactSet, Audit, Restorer};
 use nvisy_postgres::PgConn;
 use nvisy_postgres::model::{Blob, WorkspaceDetection, WorkspaceDocument, WorkspaceRedaction};
 use nvisy_postgres::query::WorkspaceBlobRepository;
@@ -13,8 +13,9 @@ use crate::response::{ErrorKind, Result};
 use crate::service::{CryptoService, Infra};
 
 /// Loads a pipeline run's staged outputs from the first-party blob store: reads
-/// and decrypts audits and enrichment intermediates, and reconstructs them
-/// through the engine. Its write counterpart is [`ArtifactWriter`].
+/// and decrypts audits and enrichment intermediates, restores them, and checks
+/// them against their recorded digests. Its write counterpart is
+/// [`ArtifactWriter`].
 ///
 /// Cloneable and cheap to pass around: it holds the shared [`Infra`] clients
 /// (all `Arc`-backed) and takes the per-request database connection as a method
@@ -72,25 +73,18 @@ impl ArtifactReader {
     /// no database connection: only object-store I/O and decryption, so a caller
     /// can run it after releasing its connection.
     ///
-    /// The `engine` reconstructs the audit's report from its serialized form: an
-    /// [`Audit`] serializes but does not `Deserialize`, since its report tags each
-    /// entity group by modality name and only the engine's registry can map those
-    /// back to concrete types. The decoded audit is checked against the digest
-    /// recorded on the blob when it was written.
+    /// The audit is restored through [`Audit::restore`], which maps each entity
+    /// group's modality name back to its built-in type and checks the decoded
+    /// audit against the digest recorded on the blob when it was written.
     ///
     /// # Errors
     ///
     /// - `InternalServerError` if the blob's storage path is not a valid audit
     ///   key, if the blob has no valid recorded digest, if the object is missing
     ///   from storage, if reading its bytes fails, if decrypting them fails, or if
-    ///   the engine cannot decode the audit or it does not match its digest.
+    ///   the audit cannot be decoded or does not match its digest.
     /// - A storage error if the object store rejects the read.
-    pub async fn load_audit(
-        &self,
-        engine: &Engine,
-        workspace_id: Uuid,
-        audit_blob: &Blob,
-    ) -> Result<Audit> {
+    pub async fn load_audit(&self, workspace_id: Uuid, audit_blob: &Blob) -> Result<Audit> {
         let expected = recorded_digest(audit_blob)?;
         let plaintext = self
             .read_decrypted::<AuditKey>(workspace_id, &audit_blob.storage_path, "audit")
@@ -98,16 +92,15 @@ impl ArtifactReader {
             .ok_or_else(|| {
                 ErrorKind::InternalServerError.with_message("Audit is missing from storage")
             })?;
-        engine
-            .deserialize_audit(
-                &expected,
-                &mut serde_json::Deserializer::from_slice(&plaintext),
-            )
-            .map_err(|err| {
-                ErrorKind::InternalServerError
-                    .with_message("Failed to decode audit")
-                    .with_context(err.to_string())
-            })
+        Audit::restore(
+            &expected,
+            &mut serde_json::Deserializer::from_slice(&plaintext),
+        )
+        .map_err(|err| {
+            ErrorKind::InternalServerError
+                .with_message("Failed to decode audit")
+                .with_context(err.to_string())
+        })
     }
 
     /// Resolves the blob holding a detection's enrichment intermediates.
@@ -141,22 +134,20 @@ impl ArtifactReader {
     /// already-resolved blob. Holds no database connection: only object-store I/O
     /// and decryption.
     ///
-    /// The `engine` reconstructs the [`ArtifactSet`] from its serialized form: it
-    /// serializes but does not `Deserialize`, since each group is tagged by
-    /// modality name and only the engine's registry can map those back to concrete
-    /// artifact types.
+    /// The [`ArtifactSet`] is restored through the built-in [`Restorer`], which
+    /// maps each group's modality name back to its concrete artifact type and
+    /// checks the decoded set against the digest recorded on the blob.
     ///
     /// # Errors
     ///
     /// - `InternalServerError` if the blob's storage path is not a valid
     ///   intermediates key, if the blob has no valid recorded digest, if the
     ///   object is missing from storage, if reading its bytes fails, if decrypting
-    ///   them fails, or if the engine cannot decode the artifacts or they do not
-    ///   match their digest.
+    ///   them fails, or if the artifacts cannot be decoded or do not match their
+    ///   digest.
     /// - A storage error if the object store rejects the read.
     pub async fn load_intermediates(
         &self,
-        engine: &Engine,
         workspace_id: Uuid,
         intermediates_blob: &Blob,
     ) -> Result<ArtifactSet> {
@@ -172,8 +163,8 @@ impl ArtifactReader {
                 ErrorKind::InternalServerError
                     .with_message("Intermediates are missing from storage")
             })?;
-        engine
-            .deserialize_artifacts(
+        Restorer::builtin()
+            .restore(
                 &expected,
                 &mut serde_json::Deserializer::from_slice(&plaintext),
             )

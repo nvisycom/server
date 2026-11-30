@@ -21,6 +21,7 @@ mod workspace_blobs;
 mod workspace_connection_schedule;
 mod workspace_connection_syncs;
 mod workspace_connections;
+mod workspace_detection_edits;
 mod workspace_detection_policy_versions;
 mod workspace_detections;
 mod workspace_documents;
@@ -56,9 +57,10 @@ pub use workspace_blobs::{ReclaimableBlob, WorkspaceBlobRepository};
 pub use workspace_connection_schedule::WorkspaceConnectionScheduleRepository;
 pub use workspace_connection_syncs::WorkspaceConnectionSyncRepository;
 pub use workspace_connections::{ScheduledConnection, WorkspaceConnectionRepository};
+pub use workspace_detection_edits::{DetectionEditRepository, EditWriteOutcome};
 pub use workspace_detection_policy_versions::DetectionPolicyVersionRepository;
 pub use workspace_detections::{
-    DetectionDocuments, DetectionListRow, DetectionSummary, DetectionTreeRow, EditWriteOutcome,
+    DetectionDocuments, DetectionListRow, DetectionSummary, DetectionTreeRow,
     WorkspaceDetectionRepository,
 };
 pub use workspace_documents::{DocumentWithBlob, ImportedDocumentRef, WorkspaceDocumentRepository};

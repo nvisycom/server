@@ -1,14 +1,15 @@
 //! Review request types: open a review, rename it, address one by id, post and
-//! edit comments, point at a detection, approve, assign/unassign, and filter the
-//! review queue.
+//! edit comments, approve a redaction, assign/unassign, and filter the review
+//! queue.
 
 use garde::Validate;
-use nvisy_postgres::types::{DetectionId, DocumentReviewFilter, RedactionId, ReviewStatus};
+use nvisy_postgres::types::{DocumentReviewFilter, RedactionId, ReviewStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::extract::validators::validate_non_blank;
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 
 /// Path parameters addressing one review by its id.
 #[must_use]
@@ -19,17 +20,6 @@ pub struct WorkspaceReviewPathParams {
     pub review_id: Uuid,
 }
 
-/// Path parameters addressing a review-to-detection link.
-#[must_use]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceReviewDetectionPathParams {
-    /// Unique identifier of the review.
-    pub review_id: Uuid,
-    /// Opaque identifier of the detection to reference.
-    pub detection_id: DetectionId,
-}
-
 /// Request payload to open a review on a document.
 #[must_use]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Validate)]
@@ -37,24 +27,20 @@ pub struct WorkspaceReviewDetectionPathParams {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceReview {
     /// The review's title (1-255 characters).
-    #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: String,
-    /// The detection the review opens against (its subject); omit to open a draft
-    /// with no detection yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detection_id: Option<DetectionId>,
 }
 
-/// Request payload to approve a review.
+/// Request payload to approve a review: the redaction the reviewer endorses.
 #[must_use]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase")]
 #[garde(allow_unvalidated)]
 pub struct ApproveWorkspaceReview {
-    /// The approved redaction to record as the review's output. Omit to approve
-    /// without (yet) binding an output.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redaction_id: Option<RedactionId>,
+    /// The redaction of the review's document being approved. Once enough
+    /// reviewers approve the same redaction, it becomes the review's output.
+    pub redaction_id: RedactionId,
 }
 
 /// Request payload to rename a review (set its title).
@@ -64,11 +50,12 @@ pub struct ApproveWorkspaceReview {
 pub struct RenameWorkspaceReview {
     /// The new title (1-255 characters). Omitting the field leaves the current
     /// title unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    // schemars ignores `garde(inner(..))` on an `Option`, so restate the bounds for
-    // the generated schema; garde still enforces them at runtime.
-    #[garde(inner(length(chars, min = 1, max = 255), custom(validate_non_blank)))]
-    #[schemars(length(min = 1, max = 255))]
+    #[serde(
+        default,
+        deserialize_with = "trimmed_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: Option<String>,
 }
 
@@ -100,7 +87,8 @@ pub struct WorkspaceCommentPathParams {
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceComment {
     /// The comment text (1-10000 characters).
-    #[garde(length(chars, min = 1, max = 10_000), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 10_000), pattern(NonBlank))]
     pub body: String,
 }
 
@@ -110,7 +98,8 @@ pub struct CreateWorkspaceComment {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateWorkspaceComment {
     /// The new comment text (1-10000 characters).
-    #[garde(length(chars, min = 1, max = 10_000), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 10_000), pattern(NonBlank))]
     pub body: String,
 }
 
@@ -129,6 +118,10 @@ pub struct WorkspaceReviewsQuery {
     pub assignee: Option<Uuid>,
     /// Filter by review status.
     pub review_status: Option<ReviewStatus>,
+    /// Filter to the reviews awaiting this account's approval (account id): it
+    /// is assigned, the review is `in_review` or `partially_approved`, and it has
+    /// not approved yet.
+    pub awaiting_approval_by: Option<Uuid>,
 }
 
 impl WorkspaceReviewsQuery {
@@ -141,6 +134,7 @@ impl WorkspaceReviewsQuery {
             author_account_id: self.author,
             assignee_account_id: self.assignee,
             review_status: self.review_status,
+            awaiting_approval_by: self.awaiting_approval_by,
         }
     }
 }

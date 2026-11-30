@@ -25,4 +25,8 @@ pub struct DocumentReviewFilter {
     /// Filter by review status.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_status: Option<ReviewStatus>,
+    /// Filter to the reviews awaiting this account's approval: it is assigned,
+    /// the review is `InReview` or `PartiallyApproved`, and it has not approved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaiting_approval_by: Option<Uuid>,
 }

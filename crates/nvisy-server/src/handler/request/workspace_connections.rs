@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::domain::input::{
     CreateConnectionInput, SyncScheduleInput as SyncScheduleInputDomain, UpdateConnectionInput,
 };
-use crate::extract::validators::{validate_non_blank, validate_non_blank_opt};
+use crate::extract::normalize::{trimmed, trimmed_opt};
+use crate::extract::validators::NonBlank;
 use crate::service::ConnectionConfig;
 
 /// Path parameters for connection operations.
@@ -80,7 +81,8 @@ impl From<SyncScheduleInput> for SyncScheduleInputDomain {
 #[garde(allow_unvalidated)]
 pub struct CreateWorkspaceConnection {
     /// Human-readable connection display name.
-    #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: String,
     /// Whether the connection is enabled. Omit to default to active; set `false`
     /// to create it disabled.
@@ -124,7 +126,8 @@ pub struct OAuthStartPathParams {
 #[garde(allow_unvalidated)]
 pub struct StartFileServiceOAuth {
     /// Human-readable name for the connection to be created on success.
-    #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank))]
+    #[serde(deserialize_with = "trimmed")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: String,
     /// Where to scope the sync: a folder id (Drive, `OneDrive`, Box) or a folder
     /// path (Dropbox). Omit to use the account root.
@@ -157,7 +160,8 @@ pub struct OAuthCallbackQuery {
 #[garde(allow_unvalidated)]
 pub struct UpdateWorkspaceConnection {
     /// Human-readable connection display name.
-    #[garde(length(chars, min = 1, max = 255), custom(validate_non_blank_opt))]
+    #[serde(default, deserialize_with = "trimmed_opt")]
+    #[garde(length(chars, min = 1, max = 255), pattern(NonBlank))]
     pub display_name: Option<String>,
     /// Whether the connection is enabled. `false` disables it (pausing scheduled
     /// syncs and rejecting manual ones); omit to leave unchanged.

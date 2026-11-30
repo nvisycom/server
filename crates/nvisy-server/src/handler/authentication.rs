@@ -61,9 +61,11 @@ fn signup_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Signup")
         .description(
             "Creates a new account and starts a browser session: sets an HttpOnly session cookie \
-             and a CSRF cookie, returning no body.",
+             and a CSRF cookie, returning no body. Returns 403 when the deployment has sign-up \
+             disabled; `/capabilities/auth` reports this as `signupEnabled`.",
         )
         .response::<204, ()>()
+        .response::<403, Json<ErrorResponse>>()
         .response::<409, Json<ErrorResponse>>()
 }
 

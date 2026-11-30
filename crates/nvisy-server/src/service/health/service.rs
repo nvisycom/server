@@ -160,12 +160,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn some_healthy_is_degraded() {
+    async fn one_unhealthy_dependency_is_unhealthy() {
         let service = service(vec![
             checker("a", HealthStatus::Healthy),
             checker("b", HealthStatus::Unhealthy),
         ]);
-        assert_eq!(service.report().await.report.status, HealthStatus::Degraded);
+        assert_eq!(
+            service.report().await.report.status,
+            HealthStatus::Unhealthy
+        );
     }
 
     #[tokio::test]

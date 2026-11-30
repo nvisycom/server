@@ -11,7 +11,7 @@ use nvisy_postgres::PgConn;
 use nvisy_postgres::model::WorkspaceWebhook;
 use nvisy_postgres::query::WorkspaceWebhookRepository;
 use nvisy_webhook::WebhookService;
-use nvisy_webhook::provider::{WebhookContext, WebhookRequest};
+use nvisy_webhook::provider::{WebhookContext, WebhookPayload, WebhookRequest};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
@@ -230,9 +230,9 @@ impl WebhookDeliveryWorker {
 
         tracing::debug!(
             target: TRACING_TARGET,
-            request_id = %request.request_id,
+            delivery_id = %request.payload.delivery_id,
             webhook_id = %webhook.id,
-            event = %request.event,
+            event = %request.payload.event,
             "Delivering webhook"
         );
 
@@ -255,7 +255,7 @@ impl WebhookDeliveryWorker {
         if response.is_success() {
             tracing::debug!(
                 target: TRACING_TARGET,
-                request_id = %request.request_id,
+                delivery_id = %request.payload.delivery_id,
                 webhook_id = %webhook.id,
                 status_code = response.status_code,
                 "Webhook delivered successfully"
@@ -273,7 +273,7 @@ impl WebhookDeliveryWorker {
         if is_permanent_failure(response.status_code) {
             tracing::warn!(
                 target: TRACING_TARGET,
-                request_id = %request.request_id,
+                delivery_id = %request.payload.delivery_id,
                 webhook_id = %webhook.id,
                 status_code = response.status_code,
                 "Webhook delivery permanently rejected"
@@ -282,7 +282,7 @@ impl WebhookDeliveryWorker {
         } else {
             tracing::warn!(
                 target: TRACING_TARGET,
-                request_id = %request.request_id,
+                delivery_id = %request.payload.delivery_id,
                 webhook_id = %webhook.id,
                 status_code = response.status_code,
                 "Webhook delivery returned non-success status"
@@ -361,7 +361,6 @@ impl WebhookDeliveryWorker {
 
         let secret = self.decrypt_secret(webhook, job.workspace_id)?;
 
-        let event = job.event.to_string();
         let mut context = WebhookContext::new(webhook.id, job.workspace_id, job.resource_id)
             .with_resource_type(job.event.category());
         if let Some(account_id) = job.triggered_by {
@@ -371,7 +370,8 @@ impl WebhookDeliveryWorker {
             context = context.with_metadata(metadata.clone());
         }
 
-        let mut request = WebhookRequest::new(url, &event, format!("Event: {event}"), context)
+        let payload = WebhookPayload::new(job.delivery_id, job.event.to_string(), context);
+        let mut request = WebhookRequest::new(url, payload)
             .with_timeout(DEFAULT_DELIVERY_TIMEOUT)
             .with_secret(secret);
 

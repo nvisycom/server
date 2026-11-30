@@ -2,11 +2,11 @@
 //! an explicit approval lifecycle (0..N per document, concurrent per audience): an author,
 //! a title, a stream of comments and timeline events, and a status (`draft` →
 //! `in_review` → `changes_requested`/`partially_approved` → `approved`, reopen). It
-//! is anchored to its document and points at the detection it is currently reviewing
-//! and the redaction it approves (direct columns, not link tables). A review is
+//! is anchored to its document; each assignee's approval names the redaction it
+//! endorses, and the redaction a quorum approved is the review's output. A review is
 //! created explicitly (not auto-created by detection/redaction). Opening a review
-//! records the `review.opened` event; renaming, repointing, assignment, and each
-//! lifecycle decision (`submitted`, `changes_requested`, `approved`, `reopened`)
+//! records the `review.opened` event; renaming, assignment, and each lifecycle
+//! decision (`submitted`, `changes_requested`, `approved`, `reopened`)
 //! record their own event on the review's one timeline ([`WorkspaceReviewEvent`]),
 //! which the reader interleaves with the comments.
 //!
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use super::workspace_review_events::record_event;
 use crate::model::{
     NewReviewAssignee, NewWorkspaceReview, UpdateWorkspaceReview, WorkspaceReview,
-    WorkspaceReviewEvent,
+    WorkspaceReviewApproval, WorkspaceReviewEvent,
 };
 use crate::types::{
     AccountRefRow, CursorPage, CursorPagination, DocumentReviewFilter, ReviewEventKind,
@@ -30,7 +30,8 @@ use crate::types::{
 };
 use crate::{AsyncConnection, Error, PgConnection, Result, schema};
 
-/// A review with the people on it: its author and its assigned reviewers.
+/// A review with the people on it: its author, its assigned reviewers, and their
+/// approvals.
 #[derive(Debug, Clone)]
 pub struct ReviewDetails {
     /// The review.
@@ -39,13 +40,15 @@ pub struct ReviewDetails {
     pub author: AccountRefRow,
     /// The assigned reviewers' account references (empty when unassigned).
     pub assignees: Vec<AccountRefRow>,
+    /// The assignees' approvals, each naming the redaction it endorses, oldest
+    /// first.
+    pub approvals: Vec<WorkspaceReviewApproval>,
 }
 
 /// Read and write operations on document reviews.
 pub trait WorkspaceReviewRepository {
     /// Opens a new review on a document at [`ReviewStatus::Draft`], recording the
-    /// `review.opened` timeline event (whose target carries the detection id when it
-    /// opens against one), in one transaction, and returns the review.
+    /// `review.opened` timeline event in one transaction, and returns the review.
     /// `display_name` is the review's title. A document may have many concurrent
     /// reviews (one per audience).
     fn create_review(
@@ -102,19 +105,6 @@ pub trait WorkspaceReviewRepository {
     /// hidden with the review).
     fn delete_review(&mut self, review_id: Uuid) -> impl Future<Output = Result<()>> + Send;
 
-    /// Points a review at a detection (its current subject), recording a
-    /// `review.redetected` event when the target changes. Idempotent when the review
-    /// already points at `detection_id`. Moving an `approved` or
-    /// `partially_approved` review to a different detection clears its approvals
-    /// and approved redaction and returns it to `in_review`, since those approvals
-    /// endorsed the previous detection's output. Returns the review.
-    fn point_detection(
-        &mut self,
-        review_id: Uuid,
-        detection_id: Uuid,
-        actor: Uuid,
-    ) -> impl Future<Output = Result<WorkspaceReview>> + Send;
-
     /// Assigns a reviewer to a review (idempotent). Records an `assigned` event on
     /// first assignment. Assignment is metadata only (who is responsible); it does
     /// not change the review's status. The [`AssignmentOutcome`] reports the review
@@ -126,16 +116,14 @@ pub trait WorkspaceReviewRepository {
         actor: Uuid,
     ) -> impl Future<Output = Result<AssignmentOutcome>> + Send;
 
-    /// Removes a reviewer from a review. Records an `unassigned` event when a link
-    /// existed. Does not change the review's status. The [`AssignmentOutcome`] reports
-    /// the review and whether a link was actually removed (`false` when the reviewer
-    /// was not assigned).
     /// Removes `account_id` from the review's assignees, recording an `unassigned`
-    /// event when a row was removed. If the removed reviewer had approved, their
-    /// approval is removed with the row, so the review's status is reconciled under
-    /// the same lock: should the remaining approvals fall below `required_approvals`,
-    /// an `approved` review is demoted (clearing its approved output) and a
-    /// `partially_approved` review with no approvals left returns to `in_review`.
+    /// event when a row was removed. The [`AssignmentOutcome`] reports whether a
+    /// link was removed (`false` when the reviewer was not assigned). If the removed
+    /// reviewer had approved, their approval goes with the row, so the review's
+    /// status is reconciled under the same lock, only ever downward: an `approved`
+    /// review whose output falls below `required_approvals` is demoted (clearing
+    /// its output), and a `partially_approved` review with no approvals left
+    /// returns to `in_review`.
     fn remove_assignee(
         &mut self,
         review_id: Uuid,
@@ -150,7 +138,8 @@ pub trait WorkspaceReviewRepository {
         review_id: Uuid,
     ) -> impl Future<Output = Result<Vec<AccountRefRow>>> + Send;
 
-    /// Loads the people on a review: its author and its assignees.
+    /// Loads the people on a review: its author, its assignees, and their
+    /// approvals.
     fn review_details(
         &mut self,
         review: WorkspaceReview,
@@ -177,25 +166,25 @@ pub trait WorkspaceReviewRepository {
         actor: Uuid,
     ) -> impl Future<Output = Result<StatusOutcome>> + Send;
 
-    /// Stamps `actor`'s approval on their assignee row (idempotent per reviewer) and
-    /// advances the status: once the count of approved assignees reaches
-    /// `required_approvals` the review becomes `approved`, otherwise
-    /// `partially_approved`. A given `output` binds `redaction_id` on either
-    /// outcome, and once bound a later approval naming a different redaction is
-    /// rejected (`rebind_rejected`). Records an `approved`
-    /// event on a new approval. Locks the review first. The caller must already be an
-    /// assignee (the domain layer enforces this); an un-assigned actor stamps nothing
-    /// and the [`ApprovalOutcome`] reports `recorded = false` with the unchanged count.
+    /// Records `actor`'s approval of `redaction_id` and advances the status: once
+    /// `required_approvals` assignees approve that same redaction the review becomes
+    /// `approved` with it as the output, otherwise `partially_approved`. An
+    /// assignee holds one approval, so approving a different redaction moves it;
+    /// re-approving the same one is a no-op. Records an `approved` event on a new
+    /// approval. Locks the review first and re-checks under the lock that it is
+    /// awaiting a decision. The caller must be an assignee (the domain layer
+    /// enforces this); an un-assigned actor records nothing, and the
+    /// [`ApprovalOutcome`] reports `recorded = false`.
     fn approve_review(
         &mut self,
         review_id: Uuid,
         actor: Uuid,
         required_approvals: u32,
-        output: Option<Uuid>,
+        redaction_id: Uuid,
     ) -> impl Future<Output = Result<ApprovalOutcome>> + Send;
 
-    /// Reopens an approved review back to `in_review`, clearing its approvals and its
-    /// approved `redaction_id`, and recording a `reopened` event. Locks the review
+    /// Reopens an approved review back to `in_review`, deleting its approvals and
+    /// clearing its output `redaction_id`, and recording a `reopened` event. Locks the review
     /// first and re-checks the status under the lock: a review that is not approved is
     /// returned unchanged (`changed = false`), so a concurrent
     /// reopen that lost the race does not re-fire the event.
@@ -244,19 +233,17 @@ pub struct StatusOutcome {
 }
 
 /// The result of an approval: the (possibly status-advanced) review, whether this
-/// approval was newly recorded (`false` when the reviewer had already approved), and
-/// how many distinct approvals the review now holds.
+/// approval was newly recorded (`false` when the reviewer had already approved the
+/// same redaction, or is not assigned), and how many approvals the named redaction
+/// now holds.
 #[derive(Debug, Clone)]
 pub struct ApprovalOutcome {
     /// The review after the approval.
     pub review: WorkspaceReview,
-    /// Whether a new approval row was inserted (vs an idempotent re-approval).
+    /// Whether an approval was recorded or moved (vs an idempotent no-op).
     pub recorded: bool,
-    /// The count of distinct approvals on the review after the operation.
+    /// The count of approvals of the named redaction after the operation.
     pub approvals: u32,
-    /// `true` when the approval named a different output than the one already bound
-    /// to the review, so nothing was stamped. The domain layer maps this to a 409.
-    pub rebind_rejected: bool,
 }
 
 impl WorkspaceReviewRepository for PgConnection {
@@ -269,18 +256,13 @@ impl WorkspaceReviewRepository for PgConnection {
                 .await?;
 
             // Record the review's opening as the first timeline event, so the stream
-            // begins with an explicit `review.opened` entry. When the review opens
-            // against a detection, its target carries that detection id — the
-            // timeline shows the review's initial subject without a separate event.
-            let opened_target = review
-                .detection_id
-                .map(|detection_id| serde_json::json!({ "detectionId": detection_id }));
+            // begins with an explicit `review.opened` entry.
             record_event(
                 conn,
                 &review,
                 ReviewEventKind::Opened,
                 review.author_account_id,
-                opened_target,
+                None,
             )
             .await?;
 
@@ -351,8 +333,8 @@ impl WorkspaceReviewRepository for PgConnection {
     ) -> Result<CursorPage<ReviewDetails>> {
         use schema::workspace_reviews::{self, dsl};
 
-        // The assignee filter is a membership test against the link table, so it
-        // is applied as an EXISTS subquery rather than a join.
+        // The assignee and awaiting-approval filters are membership tests against
+        // the link tables, so they are applied as EXISTS subqueries, not joins.
         let scoped = || {
             let mut query = workspace_reviews::table
                 .filter(dsl::workspace_id.eq(workspace_id))
@@ -374,6 +356,26 @@ impl WorkspaceReviewRepository for PgConnection {
             }
             if let Some(review_status) = filter.review_status {
                 query = query.filter(dsl::review_status.eq(review_status));
+            }
+            if let Some(reviewer) = filter.awaiting_approval_by {
+                use schema::{
+                    workspace_review_approvals as wrp, workspace_review_assignees as wra,
+                };
+                query = query
+                    .filter(
+                        dsl::review_status
+                            .eq_any([ReviewStatus::InReview, ReviewStatus::PartiallyApproved]),
+                    )
+                    .filter(diesel::dsl::exists(
+                        wra::table
+                            .filter(wra::review_id.eq(dsl::id))
+                            .filter(wra::account_id.eq(reviewer)),
+                    ))
+                    .filter(diesel::dsl::not(diesel::dsl::exists(
+                        wrp::table
+                            .filter(wrp::review_id.eq(dsl::id))
+                            .filter(wrp::account_id.eq(reviewer)),
+                    )));
             }
             query
         };
@@ -469,58 +471,6 @@ impl WorkspaceReviewRepository for PgConnection {
         .await
     }
 
-    async fn point_detection(
-        &mut self,
-        review_id: Uuid,
-        detection_id: Uuid,
-        actor: Uuid,
-    ) -> Result<WorkspaceReview> {
-        self.transaction(async |conn| {
-            let review = lock_review(conn, review_id).await?;
-
-            // Idempotent: already pointing at this detection records nothing.
-            if review.detection_id == Some(detection_id) {
-                return Ok(review);
-            }
-
-            // Approvals endorse the previous detection's output, so moving to a
-            // different detection drops them (and the approved redaction) and
-            // returns the review to in_review, as a reopen does.
-            let drops_approvals = matches!(
-                review.review_status,
-                ReviewStatus::Approved | ReviewStatus::PartiallyApproved
-            );
-            if drops_approvals {
-                clear_approvals(conn, review_id).await?;
-            }
-            let review = apply_update(
-                conn,
-                review_id,
-                UpdateWorkspaceReview {
-                    detection_id: Some(Some(detection_id)),
-                    review_status: drops_approvals.then_some(ReviewStatus::InReview),
-                    redaction_id: drops_approvals.then_some(None),
-                    ..Default::default()
-                },
-            )
-            .await?;
-
-            record_event(
-                conn,
-                &review,
-                ReviewEventKind::Redetected,
-                actor,
-                Some(serde_json::json!({
-                    "detectionId": detection_id,
-                    "approvalsCleared": drops_approvals,
-                })),
-            )
-            .await?;
-            Ok(review)
-        })
-        .await
-    }
-
     async fn add_assignee(
         &mut self,
         review_id: Uuid,
@@ -580,16 +530,15 @@ impl WorkspaceReviewRepository for PgConnection {
 
             let review = lock_review(conn, review_id).await?;
 
-            // Capture whether this assignee had approved before deleting the row: an
-            // approved reviewer's removal drops one approval, so the review's status may
-            // need to be recomputed below.
-            let had_approved: Option<Option<jiff_diesel::Timestamp>> = wra::table
-                .filter(wra::review_id.eq(review_id))
-                .filter(wra::account_id.eq(account_id))
-                .select(wra::approved_at)
-                .first(conn)
-                .await
-                .optional()?;
+            // Whether the reviewer held an approval: deleting the assignee row
+            // cascades it away, which may drop the review below quorum.
+            let had_approval = diesel::select(diesel::dsl::exists(
+                schema::workspace_review_approvals::table
+                    .filter(schema::workspace_review_approvals::review_id.eq(review_id))
+                    .filter(schema::workspace_review_approvals::account_id.eq(account_id)),
+            ))
+            .get_result::<bool>(conn)
+            .await?;
 
             let deleted = diesel::delete(
                 wra::table
@@ -616,36 +565,38 @@ impl WorkspaceReviewRepository for PgConnection {
             )
             .await?;
 
-            // Removing an assignee who had not approved cannot change the decision, so
-            // the status stands. Removing one who had approved drops an approval: if the
-            // remaining count no longer meets quorum, demote the review under the same
-            // lock so it never sits `approved` (or keeps an approved output) on fewer
-            // approvals than the policy requires.
-            let removed_an_approval = matches!(had_approved, Some(Some(_)));
+            // Losing an approval can only demote: an approved review whose output
+            // falls below quorum returns to partially_approved (or in_review when no
+            // approvals are left) and drops its output, and a partially approved
+            // review with none left returns to in_review. Reconciled under the same
+            // lock, and never a promotion, since no one approved anything here.
             let mut review = review;
-            if removed_an_approval
-                && matches!(
-                    review.review_status,
-                    ReviewStatus::Approved | ReviewStatus::PartiallyApproved
-                )
-            {
-                let approvals = count_approvals(conn, review_id).await?;
-                if approvals < required_approvals.max(1) {
-                    // Below quorum: an approved review returns to in_review and drops its
-                    // approved output; a partially-approved review with approvals left
-                    // stays partial, and one with none left returns to in_review.
-                    let status = if approvals == 0 {
-                        ReviewStatus::InReview
-                    } else {
-                        ReviewStatus::PartiallyApproved
-                    };
-                    let clear_output = review.review_status == ReviewStatus::Approved;
+            if had_approval {
+                let demoted = match (review.review_status, review.redaction_id) {
+                    (ReviewStatus::Approved, Some(output))
+                        if count_approvals(conn, review_id, output).await?
+                            < required_approvals.max(1) =>
+                    {
+                        Some(if has_approvals(conn, review_id).await? {
+                            ReviewStatus::PartiallyApproved
+                        } else {
+                            ReviewStatus::InReview
+                        })
+                    }
+                    (ReviewStatus::PartiallyApproved, _)
+                        if !has_approvals(conn, review_id).await? =>
+                    {
+                        Some(ReviewStatus::InReview)
+                    }
+                    _ => None,
+                };
+                if let Some(status) = demoted {
                     review = apply_update(
                         conn,
                         review_id,
                         UpdateWorkspaceReview {
                             review_status: Some(status),
-                            redaction_id: clear_output.then_some(None),
+                            redaction_id: Some(None),
                             ..Default::default()
                         },
                     )
@@ -757,10 +708,10 @@ impl WorkspaceReviewRepository for PgConnection {
         review_id: Uuid,
         actor: Uuid,
         required_approvals: u32,
-        output: Option<Uuid>,
+        redaction_id: Uuid,
     ) -> Result<ApprovalOutcome> {
         self.transaction(async |conn| {
-            use schema::workspace_review_assignees as wra;
+            use schema::{workspace_review_approvals as wrap, workspace_review_assignees as wra};
 
             let review = lock_review(conn, review_id).await?;
 
@@ -773,91 +724,82 @@ impl WorkspaceReviewRepository for PgConnection {
                 review.review_status,
                 ReviewStatus::InReview | ReviewStatus::PartiallyApproved
             ) {
-                let approvals = count_approvals(conn, review_id).await?;
+                let approvals = count_approvals(conn, review_id, redaction_id).await?;
                 return Ok(ApprovalOutcome {
                     review,
                     recorded: false,
                     approvals,
-                    rebind_rejected: false,
                 });
             }
 
-            // Once an earlier approval has bound an output, every later approval must
-            // name that same redaction (or name none and inherit it). A quorum is only
-            // meaningful if all its approvals endorse the same output; allowing a later
-            // approver to rebind would mark the review approved for a redaction an
-            // earlier approver never saw. Checked under the lock so the binding cannot
-            // change between this read and the stamp below; the domain layer maps the
-            // rejection to a 409.
-            if let (Some(bound), Some(named)) = (review.redaction_id, output)
-                && bound != named
-            {
-                let approvals = count_approvals(conn, review_id).await?;
-                return Ok(ApprovalOutcome {
-                    review,
-                    recorded: false,
-                    approvals,
-                    rebind_rejected: true,
-                });
-            }
-
-            // Stamp the caller's own assignee row, but only if they are assigned and
-            // have not already approved (approved_at IS NULL). The row count tells us
-            // whether this was a new approval; an un-assigned or already-approved
-            // caller stamps nothing.
-            let stamped = diesel::update(
+            // Only an assignee approves. The review lock serializes this check with
+            // the write below, so an assignee removed concurrently cannot slip in.
+            let assigned = diesel::select(diesel::dsl::exists(
                 wra::table
                     .filter(wra::review_id.eq(review_id))
-                    .filter(wra::account_id.eq(actor))
-                    .filter(wra::approved_at.is_null()),
-            )
-            .set(wra::approved_at.eq(now))
-            .execute(conn)
+                    .filter(wra::account_id.eq(actor)),
+            ))
+            .get_result::<bool>(conn)
             .await?;
 
-            // Count approved assignees now on the review (including any just stamped).
-            let approvals = count_approvals(conn, review_id).await?;
+            // The caller's current approval, if any. Approving the redaction they
+            // already approved is a no-op; approving another moves their approval.
+            let current: Option<Uuid> = wrap::table
+                .filter(wrap::review_id.eq(review_id))
+                .filter(wrap::account_id.eq(actor))
+                .select(wrap::redaction_id)
+                .first(conn)
+                .await
+                .optional()?;
 
-            // Nothing stamped: the caller was not an assignee, or had already
-            // approved. Idempotent, no event, no status move.
-            if stamped == 0 {
+            if !assigned || current == Some(redaction_id) {
+                let approvals = count_approvals(conn, review_id, redaction_id).await?;
                 return Ok(ApprovalOutcome {
                     review,
                     recorded: false,
                     approvals,
-                    rebind_rejected: false,
                 });
             }
 
-            // The approval event carries the output redaction the approver named (if
-            // any), so the timeline shows which redaction was approved without a
-            // separate event. Binding the output on each approval (partial or quorum)
-            // means a later approver passing no output cannot drop an earlier binding.
-            let approved_target =
-                output.map(|redaction_id| serde_json::json!({ "redactionId": redaction_id }));
+            diesel::insert_into(wrap::table)
+                .values((
+                    wrap::review_id.eq(review_id),
+                    wrap::account_id.eq(actor),
+                    wrap::redaction_id.eq(redaction_id),
+                ))
+                .on_conflict((wrap::review_id, wrap::account_id))
+                .do_update()
+                .set((
+                    wrap::redaction_id.eq(redaction_id),
+                    wrap::approved_at.eq(now),
+                ))
+                .execute(conn)
+                .await?;
+
             record_event(
                 conn,
                 &review,
                 ReviewEventKind::Approved,
                 actor,
-                approved_target,
+                Some(serde_json::json!({ "redactionId": redaction_id })),
             )
             .await?;
 
-            // Quorum met → approved; otherwise it rests at partially_approved. The
-            // output binding (if any) is applied either way; an absent output leaves
-            // the current `redaction_id` untouched.
-            let status = if approvals >= required_approvals.max(1) {
-                ReviewStatus::Approved
+            // Quorum on the redaction just approved → approved with it as the output;
+            // otherwise it rests at partially_approved with no output. Only this
+            // redaction is judged, so an approval never promotes a different one.
+            let approvals = count_approvals(conn, review_id, redaction_id).await?;
+            let (status, output) = if approvals >= required_approvals.max(1) {
+                (ReviewStatus::Approved, Some(redaction_id))
             } else {
-                ReviewStatus::PartiallyApproved
+                (ReviewStatus::PartiallyApproved, None)
             };
             let review = apply_update(
                 conn,
                 review_id,
                 UpdateWorkspaceReview {
                     review_status: Some(status),
-                    redaction_id: output.map(Some),
+                    redaction_id: Some(output),
                     ..Default::default()
                 },
             )
@@ -867,7 +809,6 @@ impl WorkspaceReviewRepository for PgConnection {
                 review,
                 recorded: true,
                 approvals,
-                rebind_rejected: false,
             })
         })
         .await
@@ -1003,33 +944,47 @@ async fn apply_update(
     )
 }
 
-/// Counts the review's assignees that have approved (a stamped `approved_at`).
-async fn count_approvals(conn: &mut PgConnection, review_id: Uuid) -> Result<u32> {
-    use schema::workspace_review_assignees as wra;
+/// Counts the approvals of `redaction_id` on a review.
+async fn count_approvals(
+    conn: &mut PgConnection,
+    review_id: Uuid,
+    redaction_id: Uuid,
+) -> Result<u32> {
+    use schema::workspace_review_approvals as wrap;
 
-    let count: i64 = wra::table
-        .filter(wra::review_id.eq(review_id))
-        .filter(wra::approved_at.is_not_null())
+    let count: i64 = wrap::table
+        .filter(wrap::review_id.eq(review_id))
+        .filter(wrap::redaction_id.eq(redaction_id))
         .count()
         .get_result(conn)
         .await?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
-/// Clears every approval on a review (a pushback or reopen invalidates them),
+/// Whether a review holds any approval.
+async fn has_approvals(conn: &mut PgConnection, review_id: Uuid) -> Result<bool> {
+    use schema::workspace_review_approvals as wrap;
+
+    Ok(diesel::select(diesel::dsl::exists(
+        wrap::table.filter(wrap::review_id.eq(review_id)),
+    ))
+    .get_result::<bool>(conn)
+    .await?)
+}
+
+/// Deletes every approval on a review (a pushback or reopen invalidates them),
 /// leaving the assignments themselves in place.
 async fn clear_approvals(conn: &mut PgConnection, review_id: Uuid) -> Result<()> {
-    use schema::workspace_review_assignees as wra;
+    use schema::workspace_review_approvals as wrap;
 
-    diesel::update(wra::table.filter(wra::review_id.eq(review_id)))
-        .set(wra::approved_at.eq(None::<jiff_diesel::Timestamp>))
+    diesel::delete(wrap::table.filter(wrap::review_id.eq(review_id)))
         .execute(conn)
         .await?;
     Ok(())
 }
 
-/// Pairs each review with its author and its assignees, in one grouped query
-/// each (no N+1), preserving the input order. A review whose author no longer
+/// Pairs each review with its author, its assignees, and their approvals, in one
+/// grouped query each (no N+1), preserving the input order. A review whose author no longer
 /// resolves is a broken invariant (the author is a live account).
 async fn attach_people(
     conn: &mut PgConnection,
@@ -1063,6 +1018,20 @@ async fn attach_people(
         by_review.entry(review_id).or_default().push(account);
     }
 
+    let approval_rows: Vec<WorkspaceReviewApproval> = schema::workspace_review_approvals::table
+        .filter(schema::workspace_review_approvals::review_id.eq_any(&review_ids))
+        .order(schema::workspace_review_approvals::approved_at.asc())
+        .select(WorkspaceReviewApproval::as_select())
+        .load(conn)
+        .await?;
+    let mut approvals_by_review: HashMap<Uuid, Vec<WorkspaceReviewApproval>> = HashMap::new();
+    for approval in approval_rows {
+        approvals_by_review
+            .entry(approval.review_id)
+            .or_default()
+            .push(approval);
+    }
+
     reviews
         .into_iter()
         .map(|item| {
@@ -1073,10 +1042,12 @@ async fn attach_people(
                     Error::unexpected(format!("review {} has no author account", item.id))
                 })?;
             let assignees = by_review.remove(&item.id).unwrap_or_default();
+            let approvals = approvals_by_review.remove(&item.id).unwrap_or_default();
             Ok(ReviewDetails {
                 item,
                 author,
                 assignees,
+                approvals,
             })
         })
         .collect()
@@ -1087,13 +1058,13 @@ mod tests {
     use super::count_approvals;
     use crate::PgConn;
     use crate::model::{
-        NewAccount, NewWorkspaceDetection, NewWorkspaceRedaction, NewWorkspaceReview,
-        NewWorkspaceReviewComment, UpdateWorkspaceReviewComment,
+        NewAccount, NewWorkspaceRedaction, NewWorkspaceReview, NewWorkspaceReviewComment,
+        UpdateWorkspaceReviewComment,
     };
     use crate::query::{
-        AccountRepository, TimelineCursor, TimelineSource, WorkspaceDetectionRepository,
-        WorkspaceRedactionRepository, WorkspaceReviewCommentRepository,
-        WorkspaceReviewEventRepository, WorkspaceReviewRepository,
+        AccountRepository, TimelineCursor, TimelineSource, WorkspaceRedactionRepository,
+        WorkspaceReviewCommentRepository, WorkspaceReviewEventRepository,
+        WorkspaceReviewRepository,
     };
     use crate::test_util::TestDatabase;
     use crate::types::{
@@ -1111,7 +1082,6 @@ mod tests {
             .create_review(NewWorkspaceReview {
                 workspace_id: seeded.workspace_id,
                 document_id: seeded.document_id,
-                detection_id: None,
                 author_account_id: seeded.account_id,
                 display_name: "Public release".to_owned(),
             })
@@ -1123,7 +1093,6 @@ mod tests {
             .create_review(NewWorkspaceReview {
                 workspace_id: seeded.workspace_id,
                 document_id: seeded.document_id,
-                detection_id: None,
                 author_account_id: seeded.account_id,
                 display_name: "Court filing".to_owned(),
             })
@@ -1507,13 +1476,13 @@ mod tests {
         assert!(resubmitted.changed);
         assert_eq!(resubmitted.review.review_status, ReviewStatus::InReview);
 
-        // approve with a single required approval: -> approved, output recorded. A
-        // reviewer approves by stamping their own assignee row, so assign first.
+        // approve with a single required approval: -> approved, output recorded. Only
+        // an assignee approves, so assign first.
         conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
             .await?;
         let redaction_id = fixture.redaction_id;
         let outcome = conn
-            .approve_review(review.id, seeded.account_id, 1, Some(redaction_id))
+            .approve_review(review.id, seeded.account_id, 1, redaction_id)
             .await?;
         assert!(outcome.recorded);
         assert_eq!(outcome.approvals, 1);
@@ -1572,44 +1541,39 @@ mod tests {
             .await?;
         conn.submit_review(review.id, seeded.account_id).await?;
 
-        // Both reviewers must be assigned to approve (approval stamps the assignee
-        // row).
+        // Both reviewers must be assigned to approve.
         conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
             .await?;
         conn.add_assignee(review.id, bob, seeded.account_id).await?;
 
-        // First of two required approvals: partially_approved, and the named output
-        // is bound immediately (so a later approver passing none cannot drop it).
+        // First of two required approvals: partially_approved, with no output until
+        // quorum.
         let first = conn
-            .approve_review(review.id, seeded.account_id, 2, Some(redaction_id))
+            .approve_review(review.id, seeded.account_id, 2, redaction_id)
             .await?;
         assert!(first.recorded);
         assert_eq!(first.approvals, 1);
         assert_eq!(first.review.review_status, ReviewStatus::PartiallyApproved);
-        assert_eq!(first.review.redaction_id, Some(redaction_id));
+        assert_eq!(first.review.redaction_id, None);
 
         // The same reviewer approving again is an idempotent no-op.
         let again = conn
-            .approve_review(review.id, seeded.account_id, 2, Some(redaction_id))
+            .approve_review(review.id, seeded.account_id, 2, redaction_id)
             .await?;
         assert!(!again.recorded);
         assert_eq!(again.approvals, 1);
         assert_eq!(again.review.review_status, ReviewStatus::PartiallyApproved);
 
-        // Requesting changes while partially approved clears the accumulated approval
-        // (and its bound output), so quorum must be met afresh.
+        // Requesting changes while partially approved deletes the accumulated
+        // approval, so quorum must be met afresh.
         let pushed_back = conn.request_changes(review.id, seeded.account_id).await?;
         assert_eq!(
             pushed_back.review.review_status,
             ReviewStatus::ChangesRequested
         );
-        assert_eq!(
-            pushed_back.review.redaction_id, None,
-            "the invalidated approval's output is cleared"
-        );
         conn.submit_review(review.id, seeded.account_id).await?;
         let after = conn
-            .approve_review(review.id, seeded.account_id, 2, None)
+            .approve_review(review.id, seeded.account_id, 2, redaction_id)
             .await?;
         assert_eq!(
             after.approvals, 1,
@@ -1617,16 +1581,18 @@ mod tests {
         );
         assert_eq!(after.review.review_status, ReviewStatus::PartiallyApproved);
 
-        // The second distinct approval now meets quorum again: approved.
-        let second = conn.approve_review(review.id, bob, 2, None).await?;
+        // The second approval of the same redaction meets quorum: approved, with it
+        // as the output.
+        let second = conn.approve_review(review.id, bob, 2, redaction_id).await?;
         assert!(second.recorded);
         assert_eq!(second.approvals, 2);
         assert_eq!(second.review.review_status, ReviewStatus::Approved);
+        assert_eq!(second.review.redaction_id, Some(redaction_id));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_quorum_approval_without_output_keeps_an_earlier_one() -> anyhow::Result<()> {
+    async fn approvals_of_different_redactions_do_not_combine() -> anyhow::Result<()> {
         let db = TestDatabase::start().await;
         let fixture = db.seed_detection_and_redaction().await;
         let seeded = fixture.seeded;
@@ -1637,43 +1603,7 @@ mod tests {
         };
         let mut conn = db.client.get_connection().await?;
 
-        let review = conn
-            .create_review(NewWorkspaceReview::test(
-                seeded.workspace_id,
-                seeded.document_id,
-                seeded.account_id,
-            ))
-            .await?;
-        conn.submit_review(review.id, seeded.account_id).await?;
-        conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
-            .await?;
-        conn.add_assignee(review.id, bob, seeded.account_id).await?;
-
-        // The first approver names the output; the quorum-meeting approver names none.
-        conn.approve_review(review.id, seeded.account_id, 2, Some(redaction_id))
-            .await?;
-        let approved = conn.approve_review(review.id, bob, 2, None).await?;
-
-        // The review is approved and keeps the output the first approver bound; the
-        // absent output on the final approval does not clear it.
-        assert_eq!(approved.review.review_status, ReviewStatus::Approved);
-        assert_eq!(approved.review.redaction_id, Some(redaction_id));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_later_approval_cannot_rebind_the_output() -> anyhow::Result<()> {
-        let db = TestDatabase::start().await;
-        let fixture = db.seed_detection_and_redaction().await;
-        let seeded = fixture.seeded;
-        let redaction_id = fixture.redaction_id;
-        let bob = {
-            let mut conn = db.client.get_connection().await?;
-            conn.create_account(NewAccount::test()).await?.id
-        };
-        let mut conn = db.client.get_connection().await?;
-
-        // A second redaction of the same detection: a valid, different output.
+        // A second redaction of the same detection: a different, equally valid output.
         let other_redaction = conn
             .create_redaction(NewWorkspaceRedaction::test(
                 fixture.detection_id,
@@ -1694,28 +1624,94 @@ mod tests {
             .await?;
         conn.add_assignee(review.id, bob, seeded.account_id).await?;
 
-        // The first approver binds one output.
-        conn.approve_review(review.id, seeded.account_id, 2, Some(redaction_id))
+        // Two approvals of two different redactions are not a quorum of two: each
+        // redaction has one, so the review stays partially approved with no output.
+        conn.approve_review(review.id, seeded.account_id, 2, redaction_id)
             .await?;
+        let split = conn
+            .approve_review(review.id, bob, 2, other_redaction)
+            .await?;
+        assert!(split.recorded);
+        assert_eq!(split.approvals, 1);
+        assert_eq!(split.review.review_status, ReviewStatus::PartiallyApproved);
+        assert_eq!(split.review.redaction_id, None);
 
-        // A second approver naming a different output is rejected under the lock:
-        // nothing is stamped, the binding stands, and the status does not advance.
-        let rebind = conn
-            .approve_review(review.id, bob, 2, Some(other_redaction))
-            .await?;
-        assert!(rebind.rebind_rejected);
-        assert!(!rebind.recorded);
-        assert_eq!(rebind.approvals, 1);
-        assert_eq!(rebind.review.review_status, ReviewStatus::PartiallyApproved);
-        assert_eq!(rebind.review.redaction_id, Some(redaction_id));
-
-        // The second approver endorsing the already-bound output meets quorum.
-        let agreed = conn
-            .approve_review(review.id, bob, 2, Some(redaction_id))
-            .await?;
+        // Bob approving the first redaction moves his approval to it: quorum.
+        let agreed = conn.approve_review(review.id, bob, 2, redaction_id).await?;
         assert!(agreed.recorded);
+        assert_eq!(agreed.approvals, 2);
         assert_eq!(agreed.review.review_status, ReviewStatus::Approved);
         assert_eq!(agreed.review.redaction_id, Some(redaction_id));
+        assert_eq!(
+            count_approvals(&mut conn, review.id, other_redaction).await?,
+            0,
+            "the moved approval no longer counts for the other redaction"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lowered_quorum_promotes_only_the_redaction_approved() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let leading = fixture.redaction_id;
+        let mut reviewers = Vec::new();
+        for _ in 0..3 {
+            let mut conn = db.client.get_connection().await?;
+            reviewers.push(conn.create_account(NewAccount::test()).await?.id);
+        }
+        let (alice, bob, carol) = (reviewers[0], reviewers[1], reviewers[2]);
+        let mut conn = db.client.get_connection().await?;
+
+        let other = conn
+            .create_redaction(NewWorkspaceRedaction::test(
+                fixture.detection_id,
+                seeded.account_id,
+            ))
+            .await?
+            .id;
+
+        let review = conn
+            .create_review(NewWorkspaceReview::test(
+                seeded.workspace_id,
+                seeded.document_id,
+                seeded.account_id,
+            ))
+            .await?;
+        conn.submit_review(review.id, seeded.account_id).await?;
+        for reviewer in [alice, bob, carol] {
+            conn.add_assignee(review.id, reviewer, seeded.account_id)
+                .await?;
+        }
+
+        // Under a quorum of three, two approvals of one redaction leave it partial.
+        conn.approve_review(review.id, alice, 3, leading).await?;
+        conn.approve_review(review.id, bob, 3, leading).await?;
+
+        // The quorum is lowered to two, and Carol approves a different redaction.
+        // Only Carol's redaction is judged: one approval is not a quorum, so the
+        // review stays partial rather than approving the other redaction.
+        let outcome = conn.approve_review(review.id, carol, 2, other).await?;
+        assert!(outcome.recorded);
+        assert_eq!(outcome.approvals, 1);
+        assert_eq!(
+            outcome.review.review_status,
+            ReviewStatus::PartiallyApproved
+        );
+        assert_eq!(outcome.review.redaction_id, None);
+
+        // Unassigning a reviewer never promotes: Carol held the only approval of
+        // the other redaction, and the leading one stays short of an approval.
+        let removed = conn
+            .remove_assignee(review.id, carol, seeded.account_id, 2)
+            .await?;
+        assert!(removed.changed);
+        assert_eq!(
+            removed.review.review_status,
+            ReviewStatus::PartiallyApproved
+        );
+        assert_eq!(removed.review.redaction_id, None);
         Ok(())
     }
 
@@ -1737,7 +1733,7 @@ mod tests {
         conn.submit_review(review.id, seeded.account_id).await?;
         conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
             .await?;
-        conn.approve_review(review.id, seeded.account_id, 1, Some(redaction_id))
+        conn.approve_review(review.id, seeded.account_id, 1, redaction_id)
             .await?;
 
         // A submit racing in after the review is approved finds it in a non-submittable
@@ -1747,9 +1743,9 @@ mod tests {
         assert_eq!(outcome.review.review_status, ReviewStatus::Approved);
         assert_eq!(outcome.review.redaction_id, Some(redaction_id));
         assert_eq!(
-            count_approvals(&mut conn, review.id).await?,
+            count_approvals(&mut conn, review.id, redaction_id).await?,
             1,
-            "the approval stamp survives the no-op submit"
+            "the approval survives the no-op submit"
         );
         Ok(())
     }
@@ -1779,9 +1775,9 @@ mod tests {
         conn.add_assignee(review.id, bob, seeded.account_id).await?;
 
         // Two approvals meet a quorum of two: approved, output bound.
-        conn.approve_review(review.id, seeded.account_id, 2, Some(redaction_id))
+        conn.approve_review(review.id, seeded.account_id, 2, redaction_id)
             .await?;
-        let approved = conn.approve_review(review.id, bob, 2, None).await?;
+        let approved = conn.approve_review(review.id, bob, 2, redaction_id).await?;
         assert_eq!(approved.review.review_status, ReviewStatus::Approved);
 
         // Removing one approver drops to one approval, below the quorum of two: the
@@ -1839,6 +1835,65 @@ mod tests {
         assert_eq!(queue.items.len(), 1);
         assert_eq!(queue.items[0].item.id, a.id);
         assert_eq!(queue.items[0].assignees.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_filters_to_reviews_awaiting_an_approval() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let me = seeded.account_id;
+        let bob = {
+            let mut conn = db.client.get_connection().await?;
+            conn.create_account(NewAccount::test()).await?.id
+        };
+        let mut conn = db.client.get_connection().await?;
+        let open = async |conn: &mut PgConn| {
+            conn.create_review(NewWorkspaceReview::test(
+                seeded.workspace_id,
+                seeded.document_id,
+                me,
+            ))
+            .await
+        };
+
+        // Awaiting me: assigned, submitted, and only bob has approved.
+        let waiting = open(&mut conn).await?;
+        conn.add_assignee(waiting.id, me, me).await?;
+        conn.add_assignee(waiting.id, bob, me).await?;
+        conn.submit_review(waiting.id, me).await?;
+        conn.approve_review(waiting.id, bob, 2, fixture.redaction_id)
+            .await?;
+
+        // Not awaiting me: I already approved it.
+        let approved = open(&mut conn).await?;
+        conn.add_assignee(approved.id, me, me).await?;
+        conn.submit_review(approved.id, me).await?;
+        conn.approve_review(approved.id, me, 2, fixture.redaction_id)
+            .await?;
+
+        // Not awaiting me: still a draft.
+        let draft = open(&mut conn).await?;
+        conn.add_assignee(draft.id, me, me).await?;
+
+        // Not awaiting me: submitted, but assigned to bob only.
+        let elsewhere = open(&mut conn).await?;
+        conn.add_assignee(elsewhere.id, bob, me).await?;
+        conn.submit_review(elsewhere.id, me).await?;
+
+        let queue = conn
+            .cursor_list_reviews(
+                seeded.workspace_id,
+                CursorPagination::new(50),
+                &DocumentReviewFilter {
+                    awaiting_approval_by: Some(me),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let ids: Vec<_> = queue.items.iter().map(|row| row.item.id).collect();
+        assert_eq!(ids, vec![waiting.id]);
         Ok(())
     }
 
@@ -1969,76 +2024,6 @@ mod tests {
             }
         }
         assert_eq!(paged, all);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn pointing_at_another_detection_drops_approvals() -> anyhow::Result<()> {
-        let db = TestDatabase::start().await;
-        let fixture = db.seed_detection_and_redaction().await;
-        let seeded = fixture.seeded;
-        let mut conn = db.client.get_connection().await?;
-
-        let review = conn
-            .create_review(NewWorkspaceReview::test(
-                seeded.workspace_id,
-                seeded.document_id,
-                seeded.account_id,
-            ))
-            .await?;
-        conn.point_detection(review.id, fixture.detection_id, seeded.account_id)
-            .await?;
-        conn.submit_review(review.id, seeded.account_id).await?;
-        conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
-            .await?;
-        let approved = conn
-            .approve_review(review.id, seeded.account_id, 1, Some(fixture.redaction_id))
-            .await?;
-        assert_eq!(approved.review.review_status, ReviewStatus::Approved);
-
-        // Re-pointing at the same detection is a no-op: the approval stands.
-        let same = conn
-            .point_detection(review.id, fixture.detection_id, seeded.account_id)
-            .await?;
-        assert_eq!(same.review_status, ReviewStatus::Approved);
-        assert_eq!(same.redaction_id, Some(fixture.redaction_id));
-
-        // A different detection drops the approvals and the approved output.
-        let redetected = conn
-            .create_workspace_detection(NewWorkspaceDetection::test(
-                seeded.workspace_id,
-                seeded.account_id,
-                seeded.document_id,
-            ))
-            .await?;
-        let moved = conn
-            .point_detection(review.id, redetected.id, seeded.account_id)
-            .await?;
-        assert_eq!(moved.detection_id, Some(redetected.id));
-        assert_eq!(moved.review_status, ReviewStatus::InReview);
-        assert_eq!(moved.redaction_id, None);
-        assert_eq!(count_approvals(&mut conn, review.id).await?, 0);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn pointing_an_unapproved_review_keeps_its_status() -> anyhow::Result<()> {
-        let db = TestDatabase::start().await;
-        let fixture = db.seed_detection_and_redaction().await;
-        let seeded = fixture.seeded;
-        let mut conn = db.client.get_connection().await?;
-
-        let review = conn
-            .create_review(NewWorkspaceReview::test(
-                seeded.workspace_id,
-                seeded.document_id,
-                seeded.account_id,
-            ))
-            .await?;
-        let moved = conn
-            .point_detection(review.id, fixture.detection_id, seeded.account_id)
-            .await?;
-        assert_eq!(moved.review_status, ReviewStatus::Draft);
         Ok(())
     }
 }
