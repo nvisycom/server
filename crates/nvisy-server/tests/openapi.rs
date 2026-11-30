@@ -137,6 +137,27 @@ async fn schema_bounds_match_the_server() {
     }
 }
 
+/// Every operation declares a success response, so a generated client has a
+/// type for what a call returns.
+#[tokio::test]
+async fn every_operation_declares_a_success_response() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+
+    let paths = spec["paths"].as_object().expect("the spec has paths");
+    for (path, item) in paths {
+        for (method, operation) in item.as_object().expect("a path item is an object") {
+            let responses = operation["responses"]
+                .as_object()
+                .expect("an operation has responses");
+            assert!(
+                responses.keys().any(|status| status.starts_with('2')),
+                "{method} {path} declares no success response",
+            );
+        }
+    }
+}
+
 /// The invite-code preview needs a signed-in caller, so it declares the bearer
 /// scheme.
 #[tokio::test]
