@@ -162,7 +162,7 @@ All configuration is provided through environment variables. See
 [`.env.example`](../.env.example) at the repository root for a complete
 reference with defaults and descriptions.
 
-Three settings depend on the deployment and default to an open,
+Four settings depend on the deployment and default to an open,
 directly-exposed instance:
 
 - `CLIENT_IP_SOURCE` decides where the caller's IP is read from for audit and
@@ -171,6 +171,11 @@ directly-exposed instance:
   source (e.g. `RightmostXForwardedFor`), or the recorded IP is the proxy's.
 - `COOKIE_SECURE` defaults to `true` (session cookies are HTTPS-only). Set it to
   `false` only for local HTTP development.
+- `SIGNED_IN_COOKIE_DOMAIN` is unset by default. Set it to a parent of the API's
+  host (e.g. `example.com` for `api.example.com`) to have sign-in also set a
+  readable `nvisy.signed_in=1` cookie there, so a sibling site can show "Open
+  App" instead of a sign-in link. It holds no secret; the session cookies stay on
+  the API's host.
 - `SIGNUP_ENABLED` defaults to `true`. Set it to `false` once your accounts
   exist, so no one else can create one by password sign-up or a first OIDC
   sign-in. `/capabilities/auth` reports it as `signupEnabled`.
