@@ -1,8 +1,8 @@
 //! Policy request types.
 
-use elide_pipeline::governance::policy::{LabelScope, PolicyRule};
-use elide_pipeline::governance::redaction::ModalityRedactions;
-use elide_pipeline::template::PolicyTemplate;
+use elide_runtime::governance::policy::{LabelScope, PolicyRule};
+use elide_runtime::governance::redaction::ModalityRedactions;
+use elide_runtime::template::PolicyTemplate;
 use garde::Validate;
 use nvisy_postgres::types::PolicyKind;
 use schemars::JsonSchema;

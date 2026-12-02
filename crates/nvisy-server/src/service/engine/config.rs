@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use elide_pipeline::provider::Deployment;
+use elide_runtime::provider::Deployment;
 
 use crate::{Error, Result};
 

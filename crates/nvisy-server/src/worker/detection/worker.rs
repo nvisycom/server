@@ -11,9 +11,9 @@ use std::iter;
 use std::num::NonZero;
 use std::time::Duration;
 
-use elide_pipeline::ArtifactSet;
-use elide_pipeline::primitive::RasterMode;
-use elide_pipeline::provider::{CodecParams, DocumentContext, RequestContext};
+use elide_runtime::elide::codec::pdf::RasterMode;
+use elide_runtime::elide::report::Artifacts;
+use elide_runtime::provider::{CodecParams, DocumentContext, RequestContext};
 use nvisy_nats::stream::Settle;
 use nvisy_postgres::model::{UpdateWorkspaceDetection, WorkspaceDetection};
 use nvisy_postgres::query::{
@@ -241,7 +241,7 @@ impl DetectionWorker {
         workspace_id: Uuid,
         retention_override: Option<&RetentionOverride>,
         settings: &WorkspaceSettings,
-        artifacts: &ArtifactSet,
+        artifacts: &Artifacts,
     ) -> Result<Option<StagedBlob>> {
         if artifacts.is_empty() {
             return Ok(None);

@@ -1,6 +1,6 @@
 //! Redaction response types.
 
-use elide_pipeline::Audit;
+use elide_runtime::elide::report::AppliedReport;
 use jiff::Timestamp;
 use nvisy_postgres::model::WorkspaceRedaction as RedactionModel;
 use nvisy_postgres::types::{DetectionId, RedactionId};
@@ -68,11 +68,11 @@ impl WorkspaceRedactionResult {
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRedactionReview {
-    /// The review audit: the detection's base analysis with the reviewer
-    /// decisions applied and the per-entity redaction outcome recorded. Each
-    /// reviewer event's `by` is the account id of the reviewer who made that
-    /// decision.
-    pub audit: Audit,
+    /// The applied report: every entity's trail, from detection through the
+    /// reviewer decisions in force at redact time to the redaction that ran on
+    /// it. Each reviewer event's `by` is the account id of the reviewer who made
+    /// that decision.
+    pub report: AppliedReport,
     /// The accounts the audit's reviewer events name, resolved so a client can
     /// show who decided each one without a lookup. A reviewer who has since left
     /// the workspace still resolves.
@@ -84,7 +84,7 @@ impl WorkspaceRedactionReview {
     #[must_use]
     pub fn from_output(review: ReviewAudit) -> Self {
         Self {
-            audit: review.audit,
+            report: review.report,
             accounts: review.accounts.into_iter().map(AccountRef::from).collect(),
         }
     }

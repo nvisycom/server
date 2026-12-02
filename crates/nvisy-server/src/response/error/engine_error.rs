@@ -1,6 +1,6 @@
 //! Redaction-engine error to HTTP error conversion.
 //!
-//! Maps `elide_pipeline::Error` onto an HTTP error by its kind. Two kinds are
+//! Maps `elide_runtime::elide::Error` onto an HTTP error by its kind. Two kinds are
 //! caller errors: `MalformedInput` is a bad document the caller supplied, and
 //! `Configuration` is an incoherent request or policy set (e.g. policies that can
 //! detect but never redact, or a reviewer override naming an off-pipeline
@@ -8,13 +8,13 @@
 //! renderer the build does not ship) — is a server-side processing fault. The
 //! engine's own message travels along as context.
 
-use elide_pipeline::ErrorKind as EngineErrorKind;
-use elide_pipeline::entity::EditError;
+use elide_runtime::elide::ErrorKind as EngineErrorKind;
+use elide_runtime::review::EditError;
 
 use super::http_error::{Error as HttpError, ErrorKind};
 
-impl From<elide_pipeline::Error> for HttpError {
-    fn from(error: elide_pipeline::Error) -> Self {
+impl From<elide_runtime::elide::Error> for HttpError {
+    fn from(error: elide_runtime::elide::Error) -> Self {
         match error.kind() {
             EngineErrorKind::MalformedInput => ErrorKind::BadRequest
                 .with_message("Document could not be processed")

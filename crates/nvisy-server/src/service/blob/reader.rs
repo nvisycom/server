@@ -1,8 +1,10 @@
 //! Read side of the pipeline-run blob store: loading a run's staged outputs.
 
-use elide_pipeline::entity::AuditHash;
-use elide_pipeline::file::Document;
-use elide_pipeline::{ArtifactSet, Audit, Restorer};
+use elide_runtime::Audit;
+use elide_runtime::elide::audit::AuditHash;
+use elide_runtime::elide::report::{AppliedReport, Artifacts};
+use elide_runtime::elide::schema::{Schema, Stored};
+use elide_runtime::file::Document;
 use nvisy_postgres::PgConn;
 use nvisy_postgres::model::{Blob, WorkspaceDetection, WorkspaceDocument, WorkspaceRedaction};
 use nvisy_postgres::query::WorkspaceBlobRepository;
@@ -13,8 +15,8 @@ use crate::response::{ErrorKind, Result};
 use crate::service::{CryptoService, Infra};
 
 /// Loads a pipeline run's staged outputs from the first-party blob store: reads
-/// and decrypts audits and enrichment intermediates, restores them, and checks
-/// them against their recorded digests. Its write counterpart is
+/// and decrypts analyses, review audits and enrichment intermediates, decodes
+/// them, and checks them against their recorded digests. Its write counterpart is
 /// [`ArtifactWriter`].
 ///
 /// Cloneable and cheap to pass around: it holds the shared [`Infra`] clients
@@ -73,7 +75,7 @@ impl ArtifactReader {
     /// no database connection: only object-store I/O and decryption, so a caller
     /// can run it after releasing its connection.
     ///
-    /// The audit is restored through [`Audit::restore`], which maps each entity
+    /// The audit is read through the built-in [`Schema`], which maps each entity
     /// group's modality name back to its built-in type and checks the decoded
     /// audit against the digest recorded on the blob when it was written.
     ///
@@ -85,22 +87,8 @@ impl ArtifactReader {
     ///   the audit cannot be decoded or does not match its digest.
     /// - A storage error if the object store rejects the read.
     pub async fn load_audit(&self, workspace_id: Uuid, audit_blob: &Blob) -> Result<Audit> {
-        let expected = recorded_digest(audit_blob)?;
-        let plaintext = self
-            .read_decrypted::<AuditKey>(workspace_id, &audit_blob.storage_path, "audit")
-            .await?
-            .ok_or_else(|| {
-                ErrorKind::InternalServerError.with_message("Audit is missing from storage")
-            })?;
-        Audit::restore(
-            &expected,
-            &mut serde_json::Deserializer::from_slice(&plaintext),
-        )
-        .map_err(|err| {
-            ErrorKind::InternalServerError
-                .with_message("Failed to decode audit")
-                .with_context(err.to_string())
-        })
+        self.load_stored::<AuditKey, _>(workspace_id, audit_blob, "audit")
+            .await
     }
 
     /// Resolves the blob holding a detection's enrichment intermediates.
@@ -134,9 +122,9 @@ impl ArtifactReader {
     /// already-resolved blob. Holds no database connection: only object-store I/O
     /// and decryption.
     ///
-    /// The [`ArtifactSet`] is restored through the built-in [`Restorer`], which
-    /// maps each group's modality name back to its concrete artifact type and
-    /// checks the decoded set against the digest recorded on the blob.
+    /// The [`Artifacts`] are read through the built-in [`Schema`], which maps
+    /// each group's modality name back to its concrete artifact type and checks
+    /// the decoded set against the digest recorded on the blob.
     ///
     /// # Errors
     ///
@@ -150,39 +138,43 @@ impl ArtifactReader {
         &self,
         workspace_id: Uuid,
         intermediates_blob: &Blob,
-    ) -> Result<ArtifactSet> {
-        let expected = recorded_digest(intermediates_blob)?;
-        let plaintext = self
-            .read_decrypted::<IntermediateKey>(
-                workspace_id,
-                &intermediates_blob.storage_path,
-                "intermediates",
-            )
-            .await?
-            .ok_or_else(|| {
-                ErrorKind::InternalServerError
-                    .with_message("Intermediates are missing from storage")
-            })?;
-        Restorer::builtin()
-            .restore(
-                &expected,
-                &mut serde_json::Deserializer::from_slice(&plaintext),
-            )
-            .map_err(|err| {
-                ErrorKind::InternalServerError
-                    .with_message("Failed to decode intermediates")
-                    .with_context(err.to_string())
-            })
+    ) -> Result<Artifacts> {
+        self.load_stored::<IntermediateKey, _>(workspace_id, intermediates_blob, "intermediates")
+            .await
+    }
+
+    /// Loads and decodes a redaction's review audit from its already-resolved
+    /// blob: the [`AppliedReport`], the record of what the redaction redacted.
+    /// Holds no database connection: only object-store I/O and decryption.
+    ///
+    /// The report is read through the built-in [`Schema`], which checks it
+    /// against the digest recorded on the blob. An applied report's digest never
+    /// matches a report's, so a detection analysis is never read back as one.
+    ///
+    /// # Errors
+    ///
+    /// - `InternalServerError` if the blob's storage path is not a valid audit
+    ///   key, if the blob has no valid recorded digest, if the object is missing
+    ///   from storage, if reading its bytes fails, if decrypting them fails, or if
+    ///   the report cannot be decoded or does not match its digest.
+    /// - A storage error if the object store rejects the read.
+    pub async fn load_review(
+        &self,
+        workspace_id: Uuid,
+        review_blob: &Blob,
+    ) -> Result<AppliedReport> {
+        self.load_stored::<AuditKey, _>(workspace_id, review_blob, "review audit")
+            .await
     }
 
     /// Resolves the blob holding a redaction's review audit.
     ///
     /// The connection-bound step of loading a review audit; pair with
-    /// [`load_audit`] to release the connection before the object-store
+    /// [`load_review`] to release the connection before the object-store
     /// round-trip. A redaction always produces a review audit, so a NULL pointer
     /// means its blob has since been reclaimed (404).
     ///
-    /// [`load_audit`]: Self::load_audit
+    /// [`load_review`]: Self::load_review
     ///
     /// # Errors
     ///
@@ -238,6 +230,35 @@ impl ArtifactReader {
             .with_correlation_id(correlation_id))
     }
 
+    /// Reads, decrypts and decodes the [`Stored`] value in `blob`, from `K`'s
+    /// store, through the built-in [`Schema`], checking it against the digest
+    /// recorded on the blob. `what` names the content in error messages.
+    async fn load_stored<K: ObjectKey, T: Stored>(
+        &self,
+        workspace_id: Uuid,
+        blob: &Blob,
+        what: &str,
+    ) -> Result<T> {
+        let expected = recorded_digest(blob)?;
+        let plaintext = self
+            .read_decrypted::<K>(workspace_id, &blob.storage_path, what)
+            .await?
+            .ok_or_else(|| {
+                ErrorKind::InternalServerError
+                    .with_message(format!("The {what} is missing from storage"))
+            })?;
+        Schema::builtin()
+            .read(
+                &expected,
+                &mut serde_json::Deserializer::from_slice(&plaintext),
+            )
+            .map_err(|err| {
+                ErrorKind::InternalServerError
+                    .with_message(format!("Failed to decode {what}"))
+                    .with_context(err.to_string())
+            })
+    }
+
     /// Reads and decrypts the object at `storage_path` in `K`'s store, or `None`
     /// if it is missing. `what` names the content in error messages.
     async fn read_decrypted<K: ObjectKey>(
@@ -283,8 +304,8 @@ impl ArtifactReader {
     }
 }
 
-/// The engine digest recorded on an audit or intermediates blob when it was
-/// written, which the decoded content must match.
+/// The engine digest recorded on an audit, review or intermediates blob when it
+/// was written, which the decoded content must match.
 ///
 /// # Errors
 ///

@@ -1,6 +1,6 @@
 //! Detection service inputs.
 
-use elide_pipeline::provider::DocumentContext;
+use elide_runtime::provider::DocumentContext;
 use nvisy_postgres::types::RetentionOverride;
 use uuid::Uuid;
 

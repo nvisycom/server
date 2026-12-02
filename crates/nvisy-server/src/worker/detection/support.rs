@@ -1,7 +1,7 @@
 //! Detection worker helpers: policy resolution for a run and the shared failure
 //! path.
 
-use elide_pipeline::governance::policy::Policy;
+use elide_runtime::governance::policy::Policy;
 use nvisy_postgres::model::UpdateWorkspaceDetection;
 use nvisy_postgres::query::{WorkspaceDetectionRepository, WorkspacePolicyRepository};
 use nvisy_postgres::types::{DetectionMetadata, DetectionStatus, Json};

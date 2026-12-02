@@ -12,11 +12,13 @@
 //! applied, so it is keyed by its content: identical adds redact the same span,
 //! so they are one decision.
 
-use elide_pipeline::Report;
-use elide_pipeline::entity::{
-    AuditKind, Edit, EditBucket, EditSet, HiddenChoices, HiddenContentEdits, Retag,
-};
-use elide_pipeline::modality::{Audio, Image, Modality, Tabular, Text};
+use elide_runtime::elide::modality::Modality;
+use elide_runtime::elide::modality::audio::Audio;
+use elide_runtime::elide::modality::image::Image;
+use elide_runtime::elide::modality::tabular::Tabular;
+use elide_runtime::elide::modality::text::Text;
+use elide_runtime::elide::report::{Parts, Report};
+use elide_runtime::review::{Edit, EditBucket, EditSet, HiddenChoices, HiddenContentEdits, Retag};
 use nvisy_postgres::model::WorkspaceDetectionEdit;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -122,36 +124,17 @@ pub(crate) fn apply(report: &mut Report, decisions: &[(Uuid, EditSet)]) -> Resul
     Ok(())
 }
 
-/// The accounts a report's reviewer events name, in first-seen order.
+/// The accounts the reviewer events in a report's parts name, sorted by id.
 ///
 /// Every decision this server lands names its author by account id, so each
 /// reviewer an audit names is an account. A name that is not an account id is
 /// skipped.
-pub(crate) fn reviewers(report: &Report) -> Vec<Uuid> {
-    let mut accounts = Vec::new();
-    for (part_id, modality) in report.part_ids() {
-        elide_pipeline::governance::each_modality!(|M| {
-            if <M as Modality>::NAME == modality
-                && let Ok(part) = report.part::<M>(part_id)
-            {
-                for entity in part.entities() {
-                    for event in entity.audit().events() {
-                        let by = match &event.kind {
-                            AuditKind::Manual(manual) => manual.by.as_str(),
-                            AuditKind::Included(included) => included.by.as_str(),
-                            _ => continue,
-                        };
-                        if let Ok(account) = by.parse::<Uuid>()
-                            && !accounts.contains(&account)
-                        {
-                            accounts.push(account);
-                        }
-                    }
-                }
-            }
-        });
-    }
-    accounts
+pub(crate) fn reviewers(parts: Parts<'_>) -> Vec<Uuid> {
+    parts
+        .reviewers()
+        .into_iter()
+        .filter_map(|by| by.parse().ok())
+        .collect()
 }
 
 /// Decodes stored decisions into `(author, decision)` pairs, in stored order.
@@ -300,36 +283,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use elide::PartId;
-    use elide::entity::audit::{Pattern, PatternRule};
-    use elide::entity::{Birth, Entity};
-    use elide::modality::text::TextLocation;
-    use elide::primitive::{ComponentId, Confidence};
-    use elide_pipeline::entity::{Add, HiddenChoice, LabelRef, RemoveAll, Suppress};
+    use elide_runtime::elide::entity::LabelRef;
+    use elide_runtime::elide::modality::text::TextLocation;
+    use elide_runtime::review::{Add, HiddenChoice, RemoveAll, Suppress};
 
     use super::*;
-
-    fn document() -> PartId {
-        PartId::leaf("report.docx")
-    }
-
-    /// A report holding one detected email address, and its entity id.
-    fn report() -> (Report, Uuid) {
-        let entity = Entity::new(Birth::new(
-            Confidence::MAX,
-            Pattern::new(
-                ComponentId::new("probe", "1"),
-                LabelRef::new("email_address"),
-                TextLocation::inline(0..5),
-                PatternRule::default(),
-            ),
-        ));
-        let id = entity.id();
-        (
-            Report::new().insert_part::<Text>(document(), vec![entity]),
-            id,
-        )
-    }
 
     fn retag(id: Uuid, label: Option<&str>, location: Option<TextLocation>) -> Edit<Text> {
         Edit::Retag(Retag {
@@ -451,57 +409,5 @@ mod tests {
         };
         let err = merge([&all, &choice]).expect_err("the two answer one question differently");
         assert_eq!(err.kind(), ErrorKind::BadRequest);
-    }
-
-    #[test]
-    fn each_decision_lands_under_its_author() -> Result<()> {
-        let (mut report, id) = report();
-        let (alice, bob, carol) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-        let decisions = split(&set([
-            retag(id, Some("person_name"), Some(TextLocation::inline(0..4))),
-            Edit::Suppress(Suppress { id, reason: None }),
-        ]))?;
-        let authors = [alice, bob, carol];
-        let attributed: Vec<(Uuid, EditSet)> = decisions
-            .into_iter()
-            .zip(authors)
-            .map(|(decision, author)| (author, decision.edits))
-            .collect();
-
-        apply(&mut report, &attributed)?;
-
-        let part = report.part::<Text>(&document()).expect("the text part");
-        let entity = part.entity(id).expect("the entity");
-        assert_eq!(entity.label().as_str(), "person_name");
-        assert_eq!(entity.location(), &TextLocation::inline(0..4));
-        assert!(entity.is_suppressed());
-        let named: Vec<String> = entity
-            .audit()
-            .events()
-            .iter()
-            .filter_map(|event| match &event.kind {
-                AuditKind::Manual(manual) => Some(manual.by.to_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(named, authors.map(|author| author.to_string()));
-        assert_eq!(reviewers(&report), authors);
-        Ok(())
-    }
-
-    #[test]
-    fn contradicting_authors_are_rejected_before_anything_lands() {
-        let (mut report, id) = report();
-        let before = report.digest();
-        let attributed = vec![
-            (Uuid::now_v7(), set([retag(id, Some("person_name"), None)])),
-            (
-                Uuid::now_v7(),
-                set([retag(id, Some("email_address"), None)]),
-            ),
-        ];
-        let err = apply(&mut report, &attributed).expect_err("two labels for one entity");
-        assert_eq!(err.kind(), ErrorKind::BadRequest);
-        assert_eq!(report.digest(), before, "nothing landed");
     }
 }

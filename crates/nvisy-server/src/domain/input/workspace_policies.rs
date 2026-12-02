@@ -1,9 +1,9 @@
 //! Policy service inputs.
 
-use elide_pipeline::entity::LabelRef;
-use elide_pipeline::governance::policy::{LabelScope, Policy, PolicyRule, TemplateOrigin};
-use elide_pipeline::governance::redaction::{ModalityRedactions, TextRedaction};
-use elide_pipeline::template::PolicyTemplate;
+use elide_runtime::elide::entity::LabelRef;
+use elide_runtime::governance::policy::{LabelScope, Policy, PolicyRule, TemplateOrigin};
+use elide_runtime::governance::redaction::{ModalityRedactions, TextRedaction};
+use elide_runtime::template::PolicyTemplate;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 

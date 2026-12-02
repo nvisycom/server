@@ -9,12 +9,12 @@
 //! the configured [`Engine`], connector availability from the host's
 //! configuration, and sign-in methods from the configured auth providers.
 //!
-//! [`Engine`]: elide_pipeline::Engine
+//! [`Engine`]: elide_runtime::Engine
 
 use aide::axum::ApiRouter;
 use aide::transform::TransformOperation;
 use axum::extract::State;
-use elide_pipeline::entity::LabelCatalog;
+use elide_runtime::elide::entity::LabelCatalog;
 use nvisy_core::net::EndpointPolicy;
 use nvisy_file_service::FileService;
 use nvisy_postgres::types::IdentityProvider;
@@ -101,6 +101,7 @@ async fn list_formats(
 fn format_capabilities(engine: &EngineService) -> FormatCapabilities {
     let formats = engine
         .engine()
+        .provider()
         .formats()
         .iter()
         .filter_map(|format| {
@@ -197,7 +198,7 @@ pub fn public_routes() -> ApiRouter<ServiceState> {
 
 #[cfg(test)]
 mod tests {
-    use elide_pipeline::entity::LabelCatalog;
+    use elide_runtime::elide::entity::LabelCatalog;
     use nvisy_core::Secret;
     use nvisy_file_service::OAuthApps;
     use nvisy_file_service::oauth::OAuthApp;
