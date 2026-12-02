@@ -1,7 +1,7 @@
 //! JSON encoding shared by the domain services: values stored as plaintext
 //! `JSONB` (policy definitions, edit sets, outbox jobs).
 
-use elide_pipeline::governance::policy::Policy;
+use elide_runtime::governance::policy::Policy;
 use serde::Serialize;
 use uuid::Uuid;
 

@@ -3,7 +3,8 @@
 use std::io::Cursor;
 
 use bytes::Bytes;
-use elide_pipeline::{ArtifactSet, Audit};
+use elide_runtime::Audit;
+use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use nvisy_postgres::model::{NewBlob, WorkspaceDocument};
 use nvisy_postgres::types::{Retention, RetentionOverride, RetentionScope, RetentionSettings};
 use nvisy_s3::{AuditKey, DocumentKey, IntermediateKey, ObjectKey};
@@ -61,14 +62,13 @@ impl ArtifactWriter {
         Self { infra, crypto }
     }
 
-    /// Encrypts an audit — a detection's analysis or a redaction's review audit —
-    /// writes it to the audit bucket, and builds the [`StagedBlob`] that will
-    /// hold it, under the audit-logs retention scope.
+    /// Encrypts a detection's analysis, writes it to the audit bucket, and builds
+    /// the [`StagedBlob`] that will hold it, under the audit-logs retention
+    /// scope.
     ///
     /// The audit is the map of detected PII, so it is encrypted with the
-    /// workspace key before it leaves the process. A detection points at its
-    /// analysis (`audit_blob_id`) and a redaction at its review audit
-    /// (`review_audit_blob_id`); both share this scope.
+    /// workspace key before it leaves the process. A detection points at it
+    /// through `audit_blob_id`.
     ///
     /// # Errors
     ///
@@ -93,6 +93,38 @@ impl ArtifactWriter {
         .await
     }
 
+    /// Encrypts a redaction's review audit, the [`AppliedReport`] of what it
+    /// redacted, writes it to the audit bucket, and builds the [`StagedBlob`]
+    /// that will hold it, under the audit-logs retention scope it shares with
+    /// the detection's analysis.
+    ///
+    /// The report locates every redacted entity, so it is encrypted with the
+    /// workspace key before it leaves the process. A redaction points at it
+    /// through `review_audit_blob_id`.
+    ///
+    /// # Errors
+    ///
+    /// - `InternalServerError` if serializing or encrypting the report fails.
+    /// - A storage error if the object write fails.
+    pub async fn stage_review(
+        &self,
+        workspace_id: Uuid,
+        retention_override: Option<&RetentionOverride>,
+        workspace_settings: &RetentionSettings,
+        report: &AppliedReport,
+    ) -> Result<StagedBlob> {
+        let plaintext = to_json(report)?;
+        let retention = workspace_settings.resolve(RetentionScope::AuditLogs, retention_override);
+        self.stage_encrypted(
+            AuditKey::generate(workspace_id),
+            workspace_id,
+            &plaintext,
+            retention,
+            Some(report.digest().as_bytes().to_vec()),
+        )
+        .await
+    }
+
     /// Encrypts a detection's enrichment intermediates (OCR layout, transcript),
     /// writes them to the intermediates store, and builds the [`StagedBlob`] that
     /// will hold them, under their own retention scope.
@@ -106,7 +138,7 @@ impl ArtifactWriter {
         workspace_id: Uuid,
         retention_override: Option<&RetentionOverride>,
         workspace_settings: &RetentionSettings,
-        artifacts: &ArtifactSet,
+        artifacts: &Artifacts,
     ) -> Result<StagedBlob> {
         let plaintext = to_json(artifacts)?;
         let retention =

@@ -8,7 +8,7 @@
 
 use std::fmt::Display;
 
-use elide_pipeline::provider::DocumentContext;
+use elide_runtime::provider::DocumentContext;
 use nvisy_nats::stream::{BroadcastStream, BroadcastTopic};
 use nvisy_postgres::types::{DetectionId, DetectionStatus};
 use schemars::JsonSchema;

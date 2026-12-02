@@ -1,6 +1,6 @@
 //! Deployment capabilities response types.
 
-use elide_pipeline::RegisteredRecognizer;
+use elide_runtime::RegisteredComponent;
 use nvisy_core::net::EndpointPolicy;
 use nvisy_file_service::FileService;
 use nvisy_file_service::provider::FileServiceProvider;
@@ -15,9 +15,9 @@ use crate::service::DocumentModality;
 #[serde(rename_all = "camelCase")]
 pub struct RecognizerCatalog {
     /// NER (named-entity recognition) recognizers.
-    pub ner: Vec<RegisteredRecognizer>,
+    pub ner: Vec<RegisteredComponent>,
     /// LLM recognizers.
-    pub llm: Vec<RegisteredRecognizer>,
+    pub llm: Vec<RegisteredComponent>,
 }
 
 /// Per-provider availability for the OAuth file services. Each field is `true`

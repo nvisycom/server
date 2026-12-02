@@ -96,8 +96,8 @@ fn list_workspace_redactions_docs(op: TransformOperation) -> TransformOperation 
         .response::<200, Json<WorkspaceRedactionsPage>>()
 }
 
-/// Returns a redaction's review audit: the analysis with the reviewer decisions
-/// applied and the per-entity redaction outcome recorded, with the accounts its
+/// Returns a redaction's review audit: the applied report of what it redacted,
+/// each entity's trail from detection to redaction, with the accounts its
 /// reviewer events name.
 #[tracing::instrument(
     skip_all,
@@ -121,10 +121,10 @@ async fn get_redaction_review(
 fn get_redaction_review_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Get redaction review")
         .description(
-            "Returns the redaction's review audit: the detection's base analysis with the \
-             reviewer decisions in force at redact time applied, and the per-entity redaction \
-             outcome recorded. Unlike the detection's findings, it is fixed once the redaction \
-             is made. Each reviewer event's `by` is the account id of the reviewer who made that \
+            "Returns the redaction's review audit: the applied report of what it redacted, \
+             each entity's trail running from detection through the reviewer decisions in force \
+             at redact time to the redaction that ran on it. Unlike the detection's findings, it \
+             is fixed once the redaction is made. Each reviewer event's `by` is the account id of the reviewer who made that \
              decision, and `accounts` resolves every one of them.",
         )
         .response::<200, Json<WorkspaceRedactionReview>>()

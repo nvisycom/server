@@ -18,7 +18,7 @@ updates:
     rebase-strategy: "auto"
     versioning-strategy: "auto"
     # Elide is bumped by hand: a new revision usually needs code changes, and
-    # elide-pipeline must move with the elide revision it was built against.
+    # elide-runtime must move with the elide revision it was built against.
     ignore:
       - dependency-name: "elide"
       - dependency-name: "elide-*"

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use derive_more::{AsRef, Into};
-use elide_pipeline::FormatRegistry;
+use elide_runtime::elide::codec::FormatRegistry;
 use garde::Validate;
 use nvisy_postgres::model;
 use nvisy_postgres::types::DocumentKind;

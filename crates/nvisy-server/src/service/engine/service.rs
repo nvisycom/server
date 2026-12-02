@@ -3,12 +3,13 @@
 use std::collections::HashSet;
 
 use derive_more::Deref;
-use elide_pipeline::file::Document;
-use elide_pipeline::governance::policy::Policy;
-use elide_pipeline::provider::{Deployment, Provider, RequestContext};
-use elide_pipeline::{
-    Analyzed, Engine, Error as EngineError, ErrorKind as EngineErrorKind, Result as EngineResult,
+use elide_runtime::elide::{
+    Error as EngineError, ErrorKind as EngineErrorKind, Result as EngineResult,
 };
+use elide_runtime::file::Document;
+use elide_runtime::governance::policy::Policy;
+use elide_runtime::provider::{Deployment, Provider, RequestContext};
+use elide_runtime::{Analyzed, Engine};
 
 use super::config::{self, EngineConfig};
 use super::error::UnknownFormatToken;
@@ -113,7 +114,7 @@ impl EngineService {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let registry = self.engine.formats();
+        let registry = self.engine.provider().formats();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
 
@@ -150,7 +151,7 @@ impl EngineService {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let registry = self.engine.formats();
+        let registry = self.engine.provider().formats();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
 
@@ -187,6 +188,7 @@ impl EngineService {
     #[must_use]
     pub fn supports_extension(&self, extension: &str) -> bool {
         self.engine
+            .provider()
             .formats()
             .by_extension(&extension.trim().to_ascii_lowercase())
             .is_some()

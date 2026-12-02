@@ -1,6 +1,6 @@
 //! Policy response types.
 
-use elide_pipeline::governance::policy::Policy;
+use elide_runtime::governance::policy::Policy;
 use jiff::Timestamp;
 use nvisy_postgres::model::{WorkspacePolicy as WorkspacePolicyModel, WorkspacePolicyVersion};
 use nvisy_postgres::types::PolicyKind;

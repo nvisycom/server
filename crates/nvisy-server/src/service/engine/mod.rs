@@ -6,7 +6,7 @@
 //! each request then drives analyze / anonymize against it. Deduplication and
 //! calibration are engine-owned solid defaults, not configured here.
 //!
-//! [`Engine`]: elide_pipeline::Engine
+//! [`Engine`]: elide_runtime::Engine
 
 mod config;
 mod error;

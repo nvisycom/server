@@ -1,6 +1,6 @@
 //! `WorkspaceDetection` response types.
 
-use elide_pipeline::entity::EditSet;
+use elide_runtime::review::EditSet;
 use jiff::Timestamp;
 use nvisy_postgres::model::{
     WorkspaceDetection as DetectionModel, WorkspaceDetectionEdit as EditModel,

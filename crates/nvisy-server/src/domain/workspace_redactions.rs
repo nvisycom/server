@@ -1,8 +1,9 @@
 //! Redaction domain service: redacting a detection, and reading redactions back.
 
-use elide_pipeline::entity::EditSet;
-use elide_pipeline::governance::policy::Policy;
-use elide_pipeline::provider::KeyConfig;
+use elide_runtime::AnonymizeRequest;
+use elide_runtime::governance::policy::Policy;
+use elide_runtime::provider::KeyConfig;
+use elide_runtime::review::EditSet;
 use nvisy_postgres::model::{
     Blob, NewWorkspaceDocument, NewWorkspaceRedaction, Workspace,
     WorkspaceDetection as WorkspaceDetectionModel, WorkspaceDocument, WorkspaceRedaction,
@@ -109,7 +110,9 @@ impl WorkspaceRedactionService {
         key: Option<KeyConfig>,
     ) -> Result<WorkspaceRedaction> {
         let inputs = self.preflight(workspace.id, detection_id).await?;
-        let staged = self.produce(workspace, &inputs, key).await?;
+        let staged = self
+            .produce(workspace, &inputs, origin.account_id, key)
+            .await?;
         self.commit(origin, workspace, &inputs, staged).await
     }
 
@@ -182,12 +185,12 @@ impl WorkspaceRedactionService {
         &self,
         workspace: &Workspace,
         inputs: &RedactInputs,
+        redacted_by: Uuid,
         key: Option<KeyConfig>,
     ) -> Result<Staged> {
         // The stored detection analysis is loaded into a working audit and never
-        // mutated on disk: reviewer edits and the redaction outcome land on this
-        // clone, which is persisted as the redaction's own review audit, leaving the
-        // detection analysis immutable and re-redactable.
+        // mutated on disk: reviewer edits land on this copy, which the redaction
+        // consumes, leaving the detection analysis immutable and re-redactable.
         let mut reviewed = self
             .reader
             .load_audit(workspace.id, &inputs.audit_blob)
@@ -217,11 +220,17 @@ impl WorkspaceRedactionService {
 
         // The keyed operators (HMAC, encrypt) run with the caller's key; a policy
         // using one without a key fails here as a 400. The codec params and document
-        // context are read back from the audit, recorded at detect time.
-        let redacted = self
-            .engine
-            .anonymize(document, &inputs.policies, &mut reviewed, key.as_ref())
-            .await?;
+        // context are read back from the audit, recorded at detect time, and the
+        // redacting account is named as who ran it. The applied report it returns,
+        // the record of what was redacted, is persisted as the redaction's review
+        // audit.
+        let redacted_by = redacted_by.to_string();
+        let request = AnonymizeRequest {
+            policies: &inputs.policies,
+            key: key.as_ref(),
+            by: &redacted_by,
+        };
+        let anonymized = self.engine.anonymize(document, reviewed, &request).await?;
 
         // Stage both produced objects (redacted document + review audit) outside the
         // transaction — object writes are not transactional — then commit their blobs,
@@ -243,18 +252,18 @@ impl WorkspaceRedactionService {
                 &inputs.document,
                 retention_override.as_ref(),
                 &retention,
-                redacted.bytes,
+                anonymized.document.bytes,
             )
             .await?;
         // Staging the review audit after the output means a failure here would strand
         // the already-written output object (no blob to reclaim it); discard it first.
         let staged_review = match self
             .writer
-            .stage_audit(
+            .stage_review(
                 inputs.detection.workspace_id,
                 retention_override.as_ref(),
                 &retention,
-                &reviewed,
+                &anonymized.report,
             )
             .await
         {
@@ -423,9 +432,9 @@ impl WorkspaceRedactionService {
             .await?)
     }
 
-    /// Loads a redaction's review audit: the detection analysis with the
-    /// reviewer decisions applied and the per-entity redaction outcome recorded,
-    /// with the accounts its reviewer events name. The connection is released
+    /// Loads a redaction's review audit: the applied report of what it redacted,
+    /// each entity's trail running from detection through the reviewer decisions
+    /// to its redaction, with the accounts its reviewer events name. The connection is released
     /// before the object-store load.
     ///
     /// # Errors
@@ -446,13 +455,13 @@ impl WorkspaceRedactionService {
                 .resolve_review_blob(&mut conn, &redaction)
                 .await?
         };
-        let audit = self.reader.load_audit(workspace_id, &review_blob).await?;
-        let reviewers = detection_decisions::reviewers(&audit.report);
+        let report = self.reader.load_review(workspace_id, &review_blob).await?;
+        let reviewers = detection_decisions::reviewers(report.parts());
         let accounts = {
             let mut conn = self.postgres.get_connection().await?;
             conn.find_account_refs(&reviewers).await?
         };
-        Ok(ReviewAudit { audit, accounts })
+        Ok(ReviewAudit { report, accounts })
     }
 }
 

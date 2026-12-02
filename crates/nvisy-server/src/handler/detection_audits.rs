@@ -15,8 +15,9 @@ use aide::transform::TransformOperation;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue};
-use elide_pipeline::export::{ExportCsv, ExportJson};
-use elide_pipeline::{ArtifactSet, Audit};
+use elide_runtime::Audit;
+use elide_runtime::elide::report::Artifacts;
+use elide_runtime::export::{ExportCsv, ExportJson};
 
 use crate::domain;
 use crate::extract::{Authorized, Json, Path, Query, markers};
@@ -83,7 +84,7 @@ async fn get_detection_intermediates(
     State(detections): State<domain::WorkspaceDetectionService>,
     authz: Authorized<markers::DownloadOriginalDocuments>,
     Path(path_params): Path<WorkspaceDetectionPathParams>,
-) -> Result<Json<ArtifactSet>> {
+) -> Result<Json<Artifacts>> {
     tracing::debug!(target: TRACING_TARGET, "Getting detection intermediates");
 
     let intermediates = detections
@@ -104,7 +105,7 @@ fn get_detection_intermediates_docs(op: TransformOperation) -> TransformOperatio
              search the content and add entities the analysis missed. A detection whose analysis \
              ran no enricher has no intermediates (404).",
         )
-        .response::<200, Json<ArtifactSet>>()
+        .response::<200, Json<Artifacts>>()
         .response::<401, Json<ErrorResponse>>()
         .response::<403, Json<ErrorResponse>>()
         .response::<404, Json<ErrorResponse>>()

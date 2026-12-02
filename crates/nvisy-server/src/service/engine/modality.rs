@@ -53,7 +53,7 @@ impl DocumentModality {
 /// "text documents" filter means to a user. Metadata-only formats (`office`
 /// docprops) and test fixtures are excluded.
 ///
-/// [`FormatId`]: elide_pipeline::FormatRegistry
+/// [`FormatId`]: elide_runtime::elide::codec::FormatRegistry
 #[must_use]
 pub fn format_modality(format_id: &str) -> Option<DocumentModality> {
     // `elide.<segment>.<name>`: the segment is the stable grouping key.

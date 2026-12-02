@@ -50,7 +50,7 @@ test_util = [
 
 [dependencies]
 # Elide crates
-elide-pipeline = { workspace = true, features = [
+elide-runtime = { workspace = true, features = [
     "all-modalities",
     "audit-json",
     "audit-csv",
@@ -153,9 +153,6 @@ ipnet = { workspace = true, features = [] }
 url = { workspace = true, features = [] }
 
 [dev-dependencies]
-# Elide crates
-elide = { workspace = true, features = ["engine"] }
-
 # Internal crates
 nvisy-nats = { workspace = true, features = [] }
 nvisy-postgres = { workspace = true, features = ["schema", "test_util"] }

@@ -14,10 +14,11 @@
 
 use std::collections::HashMap;
 
-use elide_pipeline::entity::EditSet;
-use elide_pipeline::governance::policy::Policy;
-use elide_pipeline::provider::DocumentContext;
-use elide_pipeline::{ArtifactSet, Audit};
+use elide_runtime::Audit;
+use elide_runtime::elide::report::Artifacts;
+use elide_runtime::governance::policy::Policy;
+use elide_runtime::provider::DocumentContext;
+use elide_runtime::review::EditSet;
 use nvisy_postgres::model::{
     NewDetectionDecision, NewWorkspaceDetection, NewWorkspaceDetectionJob,
     WorkspaceDetection as WorkspaceDetectionModel,
@@ -322,11 +323,7 @@ impl WorkspaceDetectionService {
     /// - `NotFound` if the detection does not exist in the workspace, or its
     ///   analysis ran no enricher.
     /// - A database, storage, or decoding error if loading them fails.
-    pub async fn intermediates(
-        &self,
-        workspace_id: Uuid,
-        detection_id: Uuid,
-    ) -> Result<ArtifactSet> {
+    pub async fn intermediates(&self, workspace_id: Uuid, detection_id: Uuid) -> Result<Artifacts> {
         let detection = self.find(workspace_id, detection_id).await?;
         let blob = {
             let mut conn = self.postgres.get_connection().await?;
@@ -454,7 +451,7 @@ impl WorkspaceDetectionService {
     /// connection, then restores it from storage (no connection held across the
     /// object-store round-trip).
     ///
-    /// [`Audit`]: elide_pipeline::Audit
+    /// [`Audit`]: elide_runtime::Audit
     ///
     /// # Errors
     ///
@@ -466,7 +463,7 @@ impl WorkspaceDetectionService {
         &self,
         workspace_id: Uuid,
         detection: &WorkspaceDetectionModel,
-    ) -> Result<elide_pipeline::Audit> {
+    ) -> Result<Audit> {
         let audit_blob = {
             let mut conn = self.postgres.get_connection().await?;
             self.reader.resolve_audit_blob(&mut conn, detection).await?

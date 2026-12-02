@@ -36,6 +36,7 @@ use crate::service::{
     AuthKeys, AuthKeysConfig, CryptoConfig, CryptoService, EngineConfig, FileConnectorsConfig,
     HealthConfig, IntegrationConfig, OidcConfig, ServiceState, SignupConfig,
 };
+use crate::worker::WorkerSet;
 use crate::worker::purge::PurgeConfig;
 
 /// A matching Ed25519 keypair (PKCS#8 PEM), used to sign and verify session
@@ -229,6 +230,29 @@ impl TestApp {
             .seed_workspace_member(workspace.id, actor.account_id, role)
             .await;
         (actor, workspace.id)
+    }
+
+    /// Seeds an [`Actor`] and their membership at `role` in an existing
+    /// `workspace_id`, for a test that needs several members of one workspace.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any seed fails.
+    pub async fn member_of(&self, workspace_id: Uuid, role: WorkspaceRole) -> Actor {
+        let actor = self.actor().await;
+        self.infra
+            .db
+            .seed_workspace_member(workspace_id, actor.account_id, role)
+            .await;
+        actor
+    }
+
+    /// Starts the background workers the server runs beside the router, for a
+    /// test that drives work they perform, such as a detection's analysis. Hold
+    /// the returned set for the whole test: the workers stop when the
+    /// application shuts down.
+    pub fn spawn_workers(&self) -> WorkerSet {
+        self.state.spawn_workers()
     }
 
     /// A pooled connection to the shared test database.

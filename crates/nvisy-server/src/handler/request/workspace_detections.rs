@@ -1,7 +1,8 @@
 //! Detection request types (detect and redact).
 
-use elide_pipeline::entity::{EditSet, LabelCatalog, LabelRef};
-use elide_pipeline::provider::DocumentContext;
+use elide_runtime::elide::entity::{LabelCatalog, LabelRef};
+use elide_runtime::provider::DocumentContext;
+use elide_runtime::review::EditSet;
 use garde::Validate;
 use nvisy_postgres::types::{DetectionFilter, DetectionStatus, RetentionOverride};
 use schemars::JsonSchema;
