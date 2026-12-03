@@ -69,14 +69,15 @@ impl BlobReaper {
     /// nulls the blob pointer on expired documents (originals and redacted
     /// outputs, except while a detection on them is in progress), detection
     /// intermediates, detection base-analysis (audit) blobs, and redaction
-    /// review-analysis blobs, keeping the rows and each dropping one blob
-    /// reference. Pages through all four until a pass clears nothing, so the following Purge sweep sees the
-    /// now-unreferenced blobs. Stops early on cancellation so shutdown is not held
-    /// up by a backlog.
+    /// review-analysis and certificate blobs, keeping the rows and each dropping
+    /// one blob reference. Pages through all five until a pass clears nothing, so
+    /// the following Purge sweep sees the now-unreferenced blobs. Stops early on
+    /// cancellation so shutdown is not held up by a backlog.
     async fn release_expired_referrers(&self, cancel: &CancellationToken) -> Result<()> {
         use nvisy_postgres::query::{
-            clear_expired_detection_audits, clear_expired_detection_intermediates,
-            clear_expired_document_blobs, clear_expired_review_audits,
+            clear_expired_certificates, clear_expired_detection_audits,
+            clear_expired_detection_intermediates, clear_expired_document_blobs,
+            clear_expired_review_audits,
         };
 
         loop {
@@ -89,7 +90,8 @@ impl BlobReaper {
                 clear_expired_detection_intermediates(&mut conn, SWEEP_BATCH).await?;
             let detection_audits = clear_expired_detection_audits(&mut conn, SWEEP_BATCH).await?;
             let review_audits = clear_expired_review_audits(&mut conn, SWEEP_BATCH).await?;
-            if documents == 0 && intermediates == 0 && detection_audits == 0 && review_audits == 0 {
+            let certificates = clear_expired_certificates(&mut conn, SWEEP_BATCH).await?;
+            if documents + intermediates + detection_audits + review_audits + certificates == 0 {
                 break;
             }
         }

@@ -63,6 +63,14 @@ pub trait WorkspaceRedactionRepository {
         redaction_id: Uuid,
     ) -> impl Future<Output = Result<Option<WorkspaceRedaction>>> + Send;
 
+    /// Finds the live redaction whose certificate has `certificate_number`, with
+    /// the workspace it belongs to, across every workspace: a certificate's
+    /// reader holds only its number.
+    fn find_redaction_by_certificate_number(
+        &mut self,
+        certificate_number: i32,
+    ) -> impl Future<Output = Result<Option<(WorkspaceRedaction, Uuid)>>> + Send;
+
     /// Lists a detection's redactions with cursor pagination, newest first.
     fn cursor_list_detection_redactions(
         &mut self,
@@ -180,6 +188,25 @@ impl WorkspaceRedactionRepository for PgConnection {
             .optional()?)
     }
 
+    async fn find_redaction_by_certificate_number(
+        &mut self,
+        certificate_number: i32,
+    ) -> Result<Option<(WorkspaceRedaction, Uuid)>> {
+        use schema::workspace_detections::dsl as detections;
+        use schema::workspace_redactions::dsl as redactions;
+        use schema::{workspace_detections, workspace_redactions};
+
+        Ok(workspace_redactions::table
+            .inner_join(workspace_detections::table)
+            .filter(redactions::certificate_number.eq(certificate_number))
+            .filter(redactions::deleted_at.is_null())
+            .filter(detections::deleted_at.is_null())
+            .select((WorkspaceRedaction::as_select(), detections::workspace_id))
+            .first(self)
+            .await
+            .optional()?)
+    }
+
     async fn cursor_list_detection_redactions(
         &mut self,
         detection_id: Uuid,
@@ -272,6 +299,37 @@ mod tests {
     use crate::model::{NewWorkspaceDetection, NewWorkspaceRedaction};
     use crate::query::{WorkspaceDetectionRepository, WorkspaceRedactionRepository};
     use crate::test_util::{TestDatabase, backdate};
+
+    #[tokio::test]
+    async fn each_certificate_number_is_eight_digits_and_finds_its_redaction() -> anyhow::Result<()>
+    {
+        let db = TestDatabase::start().await;
+        let (account_id, workspace_id, detection_id) = seed_detection(&db).await?;
+        let mut conn = db.client.get_connection().await?;
+        let first = conn
+            .create_redaction(NewWorkspaceRedaction::test(detection_id, account_id))
+            .await?;
+        let second = conn
+            .create_redaction(NewWorkspaceRedaction::test(detection_id, account_id))
+            .await?;
+
+        for redaction in [&first, &second] {
+            assert!((10_000_000..=99_999_999).contains(&redaction.certificate_number));
+        }
+        assert_ne!(first.certificate_number, second.certificate_number);
+
+        let (found, found_in) = conn
+            .find_redaction_by_certificate_number(second.certificate_number)
+            .await?
+            .expect("the redaction holding the number");
+        assert_eq!((found.id, found_in), (second.id, workspace_id));
+        assert!(
+            conn.find_redaction_by_certificate_number(1)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn detection_outputs_exclude_other_workspaces_and_deleted_files() -> anyhow::Result<()> {

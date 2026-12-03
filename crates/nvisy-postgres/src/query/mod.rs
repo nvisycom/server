@@ -48,8 +48,9 @@ pub use analytics::{
     WorkspaceAnalyticsRepository,
 };
 pub use blob_pointers::{
-    clear_expired_detection_audits, clear_expired_detection_intermediates,
-    clear_expired_document_blobs, clear_expired_review_audits,
+    clear_expired_certificates, clear_expired_detection_audits,
+    clear_expired_detection_intermediates, clear_expired_document_blobs,
+    clear_expired_review_audits,
 };
 pub use outbox::{NewOutboxRow, OutboxRepository, OutboxRow};
 pub use workspace_activities::{ActivityFilter, WorkspaceActivityRepository};

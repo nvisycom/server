@@ -215,9 +215,9 @@ impl WorkspaceRepository for PgConnection {
         //
         // Blob references live on documents (`blob_id`), detections
         // (`intermediate_blob_id` and `audit_blob_id`), and redactions
-        // (`review_audit_blob_id`). Each `UPDATE ... WHERE deleted_at IS NULL` is
-        // idempotent (a second pass matches no live row), so a reference is never
-        // double-dropped.
+        // (`review_audit_blob_id` and `certificate_blob_id`). Each
+        // `UPDATE ... WHERE deleted_at IS NULL` is idempotent (a second pass
+        // matches no live row), so a reference is never double-dropped.
         self.transaction(async |conn| {
             let mut refs: Vec<Uuid> = Vec::new();
 
@@ -252,8 +252,8 @@ impl WorkspaceRepository for PgConnection {
             }
 
             // Redactions scope to the workspace through their detection; each holds
-            // its review-analysis reference.
-            let review_blobs: Vec<Option<Uuid>> = diesel::update(
+            // two references (its review analysis and its certificate).
+            let redaction_blobs: Vec<(Option<Uuid>, Option<Uuid>)> = diesel::update(
                 workspace_redactions::table
                     .filter(workspace_redactions::deleted_at.is_null())
                     .filter(
@@ -265,10 +265,16 @@ impl WorkspaceRepository for PgConnection {
                     ),
             )
             .set(workspace_redactions::deleted_at.eq(now))
-            .returning(workspace_redactions::review_audit_blob_id)
+            .returning((
+                workspace_redactions::review_audit_blob_id,
+                workspace_redactions::certificate_blob_id,
+            ))
             .get_results(conn)
             .await?;
-            refs.extend(review_blobs.into_iter().flatten());
+            for (review, certificate) in redaction_blobs {
+                refs.extend(review);
+                refs.extend(certificate);
+            }
 
             // One decrement per reference: a blob shared by several referrers
             // appears once for each.

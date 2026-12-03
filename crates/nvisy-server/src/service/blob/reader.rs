@@ -1,10 +1,10 @@
 //! Read side of the pipeline-run blob store: loading a run's staged outputs.
 
-use elide_runtime::Audit;
 use elide_runtime::elide::audit::AuditHash;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use elide_runtime::elide::schema::{Schema, Stored};
 use elide_runtime::file::Document;
+use elide_runtime::{Audit, Certificate};
 use nvisy_postgres::PgConn;
 use nvisy_postgres::model::{Blob, WorkspaceDetection, WorkspaceDocument, WorkspaceRedaction};
 use nvisy_postgres::query::WorkspaceBlobRepository;
@@ -15,9 +15,9 @@ use crate::response::{ErrorKind, Result};
 use crate::service::{CryptoService, Infra};
 
 /// Loads a pipeline run's staged outputs from the first-party blob store: reads
-/// and decrypts analyses, review audits and enrichment intermediates, decodes
-/// them, and checks them against their recorded digests. Its write counterpart is
-/// [`ArtifactWriter`].
+/// and decrypts analyses, review audits, certificates and enrichment
+/// intermediates, decodes them, and checks each that records a digest against
+/// it. Its write counterpart is [`ArtifactWriter`].
 ///
 /// Cloneable and cheap to pass around: it holds the shared [`Infra`] clients
 /// (all `Arc`-backed) and takes the per-request database connection as a method
@@ -193,6 +193,60 @@ impl ArtifactReader {
         .await
     }
 
+    /// Resolves the blob holding a redaction's certificate.
+    ///
+    /// The connection-bound step of loading a certificate; pair with
+    /// [`load_certificate`] to release the connection before the object-store
+    /// round-trip. A redaction always issues a certificate, so a NULL pointer
+    /// means its blob has since been reclaimed (404).
+    ///
+    /// [`load_certificate`]: Self::load_certificate
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the certificate's blob has been reclaimed.
+    /// - A database error if the lookup fails.
+    pub async fn resolve_certificate_blob(
+        &self,
+        conn: &mut PgConn,
+        redaction: &WorkspaceRedaction,
+    ) -> Result<Blob> {
+        self.blob_or_gone(
+            conn,
+            redaction.certificate_blob_id,
+            "The certificate for this redaction has been deleted",
+        )
+        .await
+    }
+
+    /// Loads and decodes a redaction's [`Certificate`] from its already-resolved
+    /// blob. Holds no database connection: only object-store I/O and decryption.
+    ///
+    /// # Errors
+    ///
+    /// - `InternalServerError` if the blob's storage path is not a valid audit
+    ///   key, if the object is missing from storage, if reading its bytes fails,
+    ///   if decrypting them fails, or if the certificate cannot be decoded.
+    /// - A storage error if the object store rejects the read.
+    pub async fn load_certificate(
+        &self,
+        workspace_id: Uuid,
+        certificate_blob: &Blob,
+    ) -> Result<Certificate> {
+        let plaintext = self
+            .read_decrypted::<AuditKey>(workspace_id, &certificate_blob.storage_path, "certificate")
+            .await?
+            .ok_or_else(|| {
+                ErrorKind::InternalServerError
+                    .with_message("The certificate is missing from storage")
+            })?;
+        serde_json::from_slice(&plaintext).map_err(|err| {
+            ErrorKind::InternalServerError
+                .with_message("Failed to decode certificate")
+                .with_context(err.to_string())
+        })
+    }
+
     /// Reads a document's bytes from its blob and builds an engine [`Document`],
     /// stamping the run's id as the correlation id.
     ///
@@ -290,7 +344,8 @@ impl ArtifactReader {
     /// `gone_message`. A `None` id is the reclaimed case too: once the bytes pass
     /// retention the referrer's pointer is nulled (the row is kept), so an absent
     /// pointer and an absent blob row are the same "gone" outcome. Shared by the
-    /// audit/intermediate/review resolvers, which differ only in that message.
+    /// audit, intermediate, review and certificate resolvers, which differ only
+    /// in that message.
     async fn blob_or_gone(
         &self,
         conn: &mut PgConn,

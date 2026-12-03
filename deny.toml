@@ -68,6 +68,21 @@ ignore = [
     # transitive dep of `testcontainers`, used to build test containers, and
     # never ships in the server binary. Remove once `testcontainers` replaces it.
     "RUSTSEC-2026-0440",
+    # Five unmaintained crates (no vulnerability), all pulled by Typst, which
+    # typesets redaction certificates as PDFs (`elide-runtime`'s
+    # `certificate-pdf`): `rustybuzz` and `ttf-parser` shape and read the fonts
+    # compiled into the certificate, through `typst-pdf`; `bincode`, `yaml-rust`,
+    # and `unsafe-libyaml` load syntax-highlighting and bibliography data, through
+    # `typst-library`'s `syntect` and `hayagriva`. The certificate's template and
+    # fonts are compiled in, and its values are passed as data, never as markup:
+    # `rustybuzz` shapes caller text (a file name, an account's name) only in
+    # those fonts, and the other four never see caller input. Remove each once
+    # Typst moves off it.
+    "RUSTSEC-2026-0206",
+    "RUSTSEC-2026-0192",
+    "RUSTSEC-2025-0141",
+    "RUSTSEC-2024-0320",
+    "RUSTSEC-2024-0449",
 ]
 
 [licenses]

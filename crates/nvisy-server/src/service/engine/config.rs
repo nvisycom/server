@@ -2,7 +2,8 @@
 //!
 //! The operator-owned TOML file (pointed at by `ENGINE_CONFIG_FILEPATH`) that
 //! configures the engine at startup: the NER/LLM recognizer lineups and the
-//! OCR/STT enricher backends. These are uniform across the deployment; a
+//! OCR/STT enricher backends. Beside it, the letterhead redaction certificates
+//! are issued on. These are uniform across the deployment; a
 //! pipeline's definition carries detection intent, not this infrastructure
 //! config.
 //!
@@ -16,9 +17,12 @@ use elide_runtime::provider::Deployment;
 
 use crate::{Error, Result};
 
+/// Who issues redaction certificates when no issuer is configured.
+const DEFAULT_CERTIFICATE_ISSUER: &str = "nvisy.com";
+
 /// Deployment configuration for the redaction engine.
 #[must_use]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct EngineConfig {
     /// Optional path to a TOML file with the deployment engine configuration.
@@ -28,6 +32,31 @@ pub struct EngineConfig {
     /// still run).
     #[cfg_attr(feature = "cli", arg(long, env = "ENGINE_CONFIG_FILEPATH"))]
     pub config_path: Option<PathBuf>,
+
+    /// Who issues redaction certificates, named at the top of each
+    /// certificate's PDF, in its footer, and in its metadata.
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, env = "CERTIFICATE_ISSUER", default_value = DEFAULT_CERTIFICATE_ISSUER)
+    )]
+    pub certificate_issuer: String,
+
+    /// Where a reader of a certificate's PDF checks it, drawn as a QR code:
+    /// `{reference}` is replaced with the certificate's reference, as in
+    /// `https://app.nvisy.com/verify/{reference}`. Absent means the PDF has no
+    /// link.
+    #[cfg_attr(feature = "cli", arg(long, env = "CERTIFICATE_VERIFY_URL"))]
+    pub certificate_verify_url: Option<String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            config_path: None,
+            certificate_issuer: DEFAULT_CERTIFICATE_ISSUER.to_owned(),
+            certificate_verify_url: None,
+        }
+    }
 }
 
 /// Reads and parses the engine [`Deployment`] from a TOML file.

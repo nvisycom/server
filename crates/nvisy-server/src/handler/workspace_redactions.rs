@@ -1,5 +1,5 @@
-//! Redaction handlers: list a detection's redactions and read a redaction's
-//! review audit.
+//! Redaction handlers: list a detection's redactions, read a redaction's review
+//! audit and its certificate, and verify a certificate by its reference.
 //!
 //! A redaction is produced by `POST /detections/{detectionId}/redactions/` (in
 //! [`detections`]); these endpoints read them back.
@@ -9,7 +9,9 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use aide::transform::TransformOperation;
+use axum::body::Body;
 use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue};
 use nvisy_postgres::model::{Workspace, WorkspaceRedaction};
 use nvisy_postgres::types::{CursorPage, WithAccountRef};
 
@@ -17,13 +19,15 @@ use crate::domain;
 use crate::extract::{Authorized, Json, Path, Query, markers};
 use crate::handler::ServiceState;
 use crate::handler::request::{
-    CursorPagination, WorkspaceDetectionPathParams, WorkspaceRedactionPathParams,
-    WorkspaceRedactionsQuery,
+    CertificatePathParams, CursorPagination, WorkspaceDetectionPathParams,
+    WorkspaceRedactionPathParams, WorkspaceRedactionsQuery,
 };
 use crate::handler::response::{
-    WorkspaceRedactionResult, WorkspaceRedactionReview, WorkspaceRedactionsPage, WorkspaceRef,
+    CertificateVerification, WorkspaceRedactionCertificate, WorkspaceRedactionResult,
+    WorkspaceRedactionReview, WorkspaceRedactionsPage, WorkspaceRef,
 };
-use crate::response::{ErrorResponse, Result};
+use crate::handler::utility::DownloadDocs;
+use crate::response::{ErrorResponse, Result, attachment_headers};
 
 /// Tracing target for redaction operations.
 const TRACING_TARGET: &str = "nvisy_server::handler::workspace_redactions";
@@ -131,6 +135,114 @@ fn get_redaction_review_docs(op: TransformOperation) -> TransformOperation {
         .response::<409, Json<ErrorResponse>>()
 }
 
+/// Returns a redaction's certificate: what it withheld and why, with the
+/// accounts it names.
+#[tracing::instrument(
+    skip_all,
+    fields(
+        redaction_id = %path_params.redaction_id,
+    )
+)]
+async fn get_redaction_certificate(
+    State(redactions): State<domain::WorkspaceRedactionService>,
+    authz: Authorized<markers::DownloadAudit>,
+    Path(path_params): Path<WorkspaceRedactionPathParams>,
+) -> Result<Json<WorkspaceRedactionCertificate>> {
+    tracing::debug!(target: TRACING_TARGET, "Getting redaction certificate");
+
+    let certificate = redactions
+        .certificate(authz.workspace.id, path_params.redaction_id.as_uuid())
+        .await?;
+    Ok(Json(WorkspaceRedactionCertificate::from_output(
+        certificate,
+    )))
+}
+
+fn get_redaction_certificate_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Get redaction certificate")
+        .description(
+            "Returns the certificate the redaction was issued with: what it withheld and what it \
+             left visible, and why, without the withheld values; the files it read and wrote by \
+             digest; the policies it ran under; and each reviewer decision behind it. Its \
+             `redaction.digest` matches the redaction's review audit. `redacted_by` and each \
+             decision's `by` are account ids, and `accounts` resolves every one of them.",
+        )
+        .response::<200, Json<WorkspaceRedactionCertificate>>()
+}
+
+/// Downloads a redaction's certificate as a PDF/A-2b document, naming each
+/// account by name and email.
+#[tracing::instrument(
+    skip_all,
+    fields(
+        redaction_id = %path_params.redaction_id,
+    )
+)]
+async fn download_redaction_certificate(
+    State(redactions): State<domain::WorkspaceRedactionService>,
+    authz: Authorized<markers::DownloadAudit>,
+    Path(path_params): Path<WorkspaceRedactionPathParams>,
+) -> Result<(HeaderMap, Body)> {
+    tracing::debug!(target: TRACING_TARGET, "Downloading redaction certificate");
+
+    let pdf = redactions
+        .certificate_pdf(authz.workspace.id, path_params.redaction_id.as_uuid())
+        .await?;
+    let headers = attachment_headers(
+        &pdf.file_name,
+        HeaderValue::from_static("application/pdf"),
+        u64::try_from(pdf.bytes.len()).unwrap_or(u64::MAX),
+    );
+    Ok((headers, Body::from(pdf.bytes)))
+}
+
+fn download_redaction_certificate_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Download redaction certificate")
+        .description(
+            "Downloads the redaction's certificate as a PDF/A-2b document to hand over with the \
+             redacted file. It summarizes what was withheld by label, names who uploaded the \
+             file, ran the detection, reviewed, and redacted it by name and email, and holds no \
+             withheld value.",
+        )
+        .download_response("The redaction's certificate.", &["application/pdf"])
+}
+
+/// Verifies a certificate by the reference printed on it, for anyone holding
+/// it: no account is needed.
+#[tracing::instrument(
+    skip_all,
+    fields(
+        reference = %path_params.reference,
+    )
+)]
+async fn verify_certificate(
+    State(redactions): State<domain::WorkspaceRedactionService>,
+    Path(path_params): Path<CertificatePathParams>,
+) -> Result<Json<CertificateVerification>> {
+    tracing::debug!(target: TRACING_TARGET, "Verifying certificate");
+
+    let proof = redactions.verify_certificate(path_params.reference).await?;
+    Ok(Json(CertificateVerification::from_output(proof)))
+}
+
+fn verify_certificate_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Verify certificate")
+        .description(
+            "Verifies a redaction certificate by the reference printed on it (`CERT-48210375`, \
+             or its bare eight digits), with no account: when and by whom it was issued, the \
+             SHA-256 of the redacted file, and how many findings were withheld and left visible, \
+             by label. A reader checks the file they were handed by comparing its `sha256sum` \
+             against `outputSha256`. It names no account, reason, policy, or document, and gives \
+             no digest of the original, which the certificate seals with a salt only the issuer \
+             holds. A reference that is not eight digits, optionally after \
+             `CERT-`, is a 400; one no certificate has, or one whose certificate has passed its \
+             retention, is a 404.",
+        )
+        .response::<200, Json<CertificateVerification>>()
+        .response::<400, Json<ErrorResponse>>()
+        .response::<404, Json<ErrorResponse>>()
+}
+
 /// Maps a page of redactions, each with its requester, to the response.
 fn redactions_page(
     workspace: &Workspace,
@@ -160,5 +272,27 @@ pub fn routes() -> ApiRouter<ServiceState> {
             "/workspaces/{workspaceId}/redactions/{redactionId}/review",
             get_with(get_redaction_review, get_redaction_review_docs),
         )
+        .api_route(
+            "/workspaces/{workspaceId}/redactions/{redactionId}/certificate",
+            get_with(get_redaction_certificate, get_redaction_certificate_docs),
+        )
+        .api_route(
+            "/workspaces/{workspaceId}/redactions/{redactionId}/certificate/pdf",
+            get_with(
+                download_redaction_certificate,
+                download_redaction_certificate_docs,
+            ),
+        )
         .with_path_items(|item| item.tag("Redactions"))
+}
+
+/// Builds the public certificate routes: verification needs no account, only
+/// the certificate's reference.
+pub fn public_routes() -> ApiRouter<ServiceState> {
+    ApiRouter::new()
+        .api_route(
+            "/certificates/{reference}",
+            get_with(verify_certificate, verify_certificate_docs),
+        )
+        .with_path_items(|item| item.tag("Certificates"))
 }

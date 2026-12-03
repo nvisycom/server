@@ -3,8 +3,8 @@
 use std::io::Cursor;
 
 use bytes::Bytes;
-use elide_runtime::Audit;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
+use elide_runtime::{Audit, Certificate};
 use nvisy_postgres::model::{NewBlob, WorkspaceDocument};
 use nvisy_postgres::types::{Retention, RetentionOverride, RetentionScope, RetentionSettings};
 use nvisy_s3::{AuditKey, DocumentKey, IntermediateKey, ObjectKey};
@@ -113,16 +113,65 @@ impl ArtifactWriter {
         workspace_settings: &RetentionSettings,
         report: &AppliedReport,
     ) -> Result<StagedBlob> {
-        let plaintext = to_json(report)?;
-        let retention = workspace_settings.resolve(RetentionScope::AuditLogs, retention_override);
-        self.stage_encrypted(
-            AuditKey::generate(workspace_id),
+        let digest = Some(report.digest().as_bytes().to_vec());
+        self.stage_audit_log(
             workspace_id,
-            &plaintext,
-            retention,
-            Some(report.digest().as_bytes().to_vec()),
+            retention_override,
+            workspace_settings,
+            report,
+            digest,
         )
         .await
+    }
+
+    /// Encrypts a redaction's [`Certificate`], writes it to the audit bucket,
+    /// and builds the [`StagedBlob`] that will hold it, under the audit-logs
+    /// retention scope it shares with the review audit it vouches for.
+    ///
+    /// The certificate holds no redacted value, but it names the document and
+    /// carries the reviewers' free-text reasons, so it is encrypted with the
+    /// workspace key like the audit. A redaction points at it through
+    /// `certificate_blob_id`.
+    ///
+    /// # Errors
+    ///
+    /// - `InternalServerError` if serializing or encrypting the certificate
+    ///   fails.
+    /// - A storage error if the object write fails.
+    pub async fn stage_certificate(
+        &self,
+        workspace_id: Uuid,
+        retention_override: Option<&RetentionOverride>,
+        workspace_settings: &RetentionSettings,
+        certificate: &Certificate,
+    ) -> Result<StagedBlob> {
+        self.stage_audit_log(
+            workspace_id,
+            retention_override,
+            workspace_settings,
+            certificate,
+            None,
+        )
+        .await
+    }
+
+    /// Awaits `stage`, staging an object after `earlier`. Those have no blob row
+    /// yet to reclaim them by, so if `stage` fails they are discarded before its
+    /// error is returned.
+    ///
+    /// # Errors
+    ///
+    /// - Whatever `stage` fails with.
+    pub async fn stage_after(
+        &self,
+        earlier: &[&StagedBlob],
+        stage: impl Future<Output = Result<StagedBlob>>,
+    ) -> Result<StagedBlob> {
+        let staged = stage.await;
+        if staged.is_err() {
+            self.discard_staged(earlier).await;
+        }
+        staged
     }
 
     /// Encrypts a detection's enrichment intermediates (OCR layout, transcript),
@@ -212,6 +261,28 @@ impl ArtifactWriter {
         }
     }
 
+    /// Serializes `value` and stages it in the audit bucket under the audit-logs
+    /// retention scope, recording `audit_digest` when it has one.
+    async fn stage_audit_log(
+        &self,
+        workspace_id: Uuid,
+        retention_override: Option<&RetentionOverride>,
+        workspace_settings: &RetentionSettings,
+        value: &impl Serialize,
+        audit_digest: Option<Vec<u8>>,
+    ) -> Result<StagedBlob> {
+        let plaintext = to_json(value)?;
+        let retention = workspace_settings.resolve(RetentionScope::AuditLogs, retention_override);
+        self.stage_encrypted(
+            AuditKey::generate(workspace_id),
+            workspace_id,
+            &plaintext,
+            retention,
+            audit_digest,
+        )
+        .await
+    }
+
     /// Encrypts `plaintext` with the workspace key, writes it at `key`, and builds
     /// the [`StagedBlob`] describing it (hashed and sized over the plaintext, so
     /// identical content shares a blob).
@@ -263,7 +334,7 @@ impl ArtifactWriter {
 fn to_json(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|err| -> Error {
         ErrorKind::InternalServerError
-            .with_message("Failed to serialize analysis")
+            .with_message("Failed to serialize a run output")
             .with_context(err.to_string())
     })
 }

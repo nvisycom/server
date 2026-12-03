@@ -11,8 +11,9 @@ use crate::schema::workspace_redactions;
 /// A detection can be redacted many times — each redact request may carry a
 /// different set of reviewer edits — so each redaction is its own row. Its review
 /// audit (the engine's findings after the reviewer edits were applied) is the blob
-/// pointed at by `review_audit_blob_id`; the redacted output is a
-/// [`WorkspaceDocument`] of kind `redacted`.
+/// pointed at by `review_audit_blob_id`, its certificate the blob pointed at by
+/// `certificate_blob_id`, and the redacted output is a [`WorkspaceDocument`] of
+/// kind `redacted`.
 ///
 /// [`WorkspaceDocument`]: crate::model::WorkspaceDocument
 #[derive(Debug, Clone, PartialEq, Queryable, Selectable)]
@@ -33,6 +34,14 @@ pub struct WorkspaceRedaction {
     pub review_audit_blob_id: Option<Uuid>,
     /// When the review audit's bytes are released (audit-logs retention).
     pub review_audit_expires_at: Option<Timestamp>,
+    /// Certificate blob: what the redaction withheld and why. `None` once the
+    /// bytes are reclaimed on retention (the row is kept). A blob reference.
+    pub certificate_blob_id: Option<Uuid>,
+    /// When the certificate's bytes are released (audit-logs retention).
+    pub certificate_expires_at: Option<Timestamp>,
+    /// The certificate's public number, referenced as `CERT-<number>`: random,
+    /// eight digits, and unique, drawn by the database on insert.
+    pub certificate_number: i32,
     /// When the redaction was created.
     pub created_at: Timestamp,
     /// When the redaction was soft-deleted; `None` means live (the row is kept as
@@ -56,6 +65,10 @@ pub struct NewWorkspaceRedaction {
     pub review_audit_blob_id: Option<Uuid>,
     /// When the review audit's bytes are released.
     pub review_audit_expires_at: Option<Timestamp>,
+    /// Certificate blob this redaction produced.
+    pub certificate_blob_id: Option<Uuid>,
+    /// When the certificate's bytes are released.
+    pub certificate_expires_at: Option<Timestamp>,
 }
 
 impl NewWorkspaceRedaction {
@@ -69,6 +82,8 @@ impl NewWorkspaceRedaction {
             output_document_id: None,
             review_audit_blob_id: None,
             review_audit_expires_at: None,
+            certificate_blob_id: None,
+            certificate_expires_at: None,
         }
     }
 }

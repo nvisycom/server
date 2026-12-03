@@ -505,6 +505,9 @@ diesel::table! {
         output_document_id -> Nullable<Uuid>,
         review_audit_blob_id -> Nullable<Uuid>,
         review_audit_expires_at -> Nullable<Timestamptz>,
+        certificate_blob_id -> Nullable<Uuid>,
+        certificate_expires_at -> Nullable<Timestamptz>,
+        certificate_number -> Int4,
         created_at -> Timestamptz,
         deleted_at -> Nullable<Timestamptz>,
     }
@@ -659,7 +662,6 @@ diesel::joinable!(workspace_policy_versions -> workspaces (workspace_id));
 diesel::joinable!(workspace_providers -> accounts (account_id));
 diesel::joinable!(workspace_providers -> workspaces (workspace_id));
 diesel::joinable!(workspace_redactions -> accounts (account_id));
-diesel::joinable!(workspace_redactions -> workspace_blobs (review_audit_blob_id));
 diesel::joinable!(workspace_redactions -> workspace_detections (detection_id));
 diesel::joinable!(workspace_redactions -> workspace_documents (output_document_id));
 diesel::joinable!(workspace_review_approvals -> workspace_redactions (redaction_id));

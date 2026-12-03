@@ -251,7 +251,7 @@ mod tests {
     async fn formats_report_what_the_engine_decodes() {
         use crate::service::{EngineConfig, EngineService};
 
-        let engine = EngineService::from_config(EngineConfig { config_path: None })
+        let engine = EngineService::from_config(EngineConfig::default())
             .await
             .expect("default engine builds");
         let capabilities = super::format_capabilities(&engine);

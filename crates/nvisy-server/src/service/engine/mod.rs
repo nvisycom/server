@@ -8,11 +8,13 @@
 //!
 //! [`Engine`]: elide_runtime::Engine
 
+mod certificate;
 mod config;
 mod error;
 mod modality;
 mod service;
 
+pub use certificate::CertificateReference;
 pub use config::EngineConfig;
 pub use error::UnknownFormatToken;
 pub use modality::{DocumentModality, format_modality};

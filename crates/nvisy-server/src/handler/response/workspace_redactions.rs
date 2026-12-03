@@ -1,5 +1,8 @@
 //! Redaction response types.
 
+use std::collections::BTreeMap;
+
+use elide_runtime::Certificate;
 use elide_runtime::elide::report::AppliedReport;
 use jiff::Timestamp;
 use nvisy_postgres::model::WorkspaceRedaction as RedactionModel;
@@ -9,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{AccountRef, Page, WorkspaceRef};
-use crate::domain::output::ReviewAudit;
+use crate::domain::output::{CertificateProof, RedactionCertificate, ReviewAudit};
+use crate::service::CertificateReference;
 
 /// Response type for a redaction.
 ///
@@ -86,6 +90,79 @@ impl WorkspaceRedactionReview {
         Self {
             report: review.report,
             accounts: review.accounts.into_iter().map(AccountRef::from).collect(),
+        }
+    }
+}
+
+/// Response type for a redaction's certificate.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRedactionCertificate {
+    /// The certificate's public reference, printed on its PDF, by which anyone
+    /// holding it can verify it.
+    pub reference: CertificateReference,
+    /// What the redaction withheld and why, without the withheld values: the
+    /// files it read and wrote by digest, the policies it ran under, and each
+    /// reviewer decision behind it. `redacted_by` and each decision's `by` are
+    /// account ids.
+    pub certificate: Certificate,
+    /// The accounts the certificate names, resolved so a client can show who
+    /// redacted and who decided without a lookup: who redacted, then each
+    /// reviewer. An account since deleted still resolves.
+    pub accounts: Vec<AccountRef>,
+}
+
+impl WorkspaceRedactionCertificate {
+    /// Creates the response from the certificate and its resolved accounts.
+    #[must_use]
+    pub fn from_output(certificate: RedactionCertificate) -> Self {
+        Self {
+            reference: certificate.reference,
+            certificate: certificate.certificate,
+            accounts: certificate
+                .accounts
+                .into_iter()
+                .map(AccountRef::from)
+                .collect(),
+        }
+    }
+}
+
+/// Response type for verifying a certificate by its reference.
+///
+/// What anyone holding a certificate can check without an account: that it was
+/// issued, when and by whom, for which redacted file, and how much it withheld.
+/// It names no account, reason, policy, or document, and gives no digest of the
+/// original.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateVerification {
+    /// The certificate's reference.
+    pub reference: CertificateReference,
+    /// Who issued it.
+    pub issuer: String,
+    /// When it was issued.
+    pub issued_at: Timestamp,
+    /// The SHA-256 of the redacted file, as 64 lowercase hex digits: what
+    /// `sha256sum` prints for the file handed over.
+    pub output_sha256: String,
+    /// How many findings were withheld, by label.
+    pub withheld: BTreeMap<String, usize>,
+    /// How many findings were left visible, by label.
+    pub disclosed: BTreeMap<String, usize>,
+}
+
+impl CertificateVerification {
+    /// Creates the response from what the certificate proves.
+    #[must_use]
+    pub fn from_output(proof: CertificateProof) -> Self {
+        Self {
+            reference: proof.reference,
+            issuer: proof.issuer,
+            issued_at: proof.issued_at,
+            output_sha256: proof.output_sha256,
+            withheld: proof.withheld,
+            disclosed: proof.disclosed,
         }
     }
 }

@@ -55,6 +55,7 @@ elide-runtime = { workspace = true, features = [
     "audit-json",
     "audit-csv",
     "audit-zip",
+    "certificate-pdf",
 ] }
 
 # Internal crates

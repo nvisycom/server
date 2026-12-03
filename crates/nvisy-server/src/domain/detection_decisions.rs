@@ -302,7 +302,7 @@ mod tests {
         Edit::Add(Add {
             label: LabelRef::new("phone_number"),
             location: TextLocation::inline(at.0..at.1),
-            part: None,
+            part: Vec::new(),
             reason: None,
         })
     }

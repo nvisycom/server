@@ -1,16 +1,22 @@
 //! Redaction domain service: redacting a detection, and reading redactions back.
 
-use elide_runtime::AnonymizeRequest;
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::str::FromStr;
+
+use elide_runtime::certificate::HistoryEvent;
+use elide_runtime::elide::entity::LabelRef;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::KeyConfig;
 use elide_runtime::review::EditSet;
+use elide_runtime::{AnonymizeRequest, Certificate};
 use nvisy_postgres::model::{
-    Blob, NewWorkspaceDocument, NewWorkspaceRedaction, Workspace,
+    Account, Blob, NewWorkspaceDocument, NewWorkspaceRedaction, Workspace,
     WorkspaceDetection as WorkspaceDetectionModel, WorkspaceDocument, WorkspaceRedaction,
 };
 use nvisy_postgres::query::{
     AccountRepository, DetectionEditRepository, WorkspaceBlobRepository,
-    WorkspaceDocumentRepository, WorkspaceRedactionRepository,
+    WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspaceRedactionRepository,
 };
 use nvisy_postgres::types::{
     CursorPage, CursorPagination, DocumentKind, RedactionFilter, TimeCursor, WithAccountRef,
@@ -18,11 +24,13 @@ use nvisy_postgres::types::{
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
-use crate::domain::output::ReviewAudit;
+use crate::domain::output::{CertificatePdf, CertificateProof, RedactionCertificate, ReviewAudit};
 use crate::domain::{WorkspaceDetectionService, detection_decisions};
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
-use crate::service::{ArtifactReader, ArtifactWriter, EngineService, StagedBlob, event};
+use crate::service::{
+    ArtifactReader, ArtifactWriter, CertificateReference, EngineService, StagedBlob, event,
+};
 
 /// Tracing target for redaction domain operations.
 const TRACING_TARGET: &str = "nvisy_server::domain::redaction";
@@ -60,6 +68,8 @@ struct Staged {
     output_name: String,
     /// The review audit.
     review: StagedBlob,
+    /// The certificate.
+    certificate: StagedBlob,
 }
 
 impl WorkspaceRedactionService {
@@ -83,9 +93,9 @@ impl WorkspaceRedactionService {
 
     /// Redacts a detection: applies its pinned policies to its stored analysis,
     /// with the detection's reviewer decisions layered on first, each under the
-    /// reviewer who set it, and
-    /// commits the redacted document, the review audit, and the redaction row
-    /// together. A detection can be redacted more than once.
+    /// reviewer who set it, and commits the redacted document, the review audit,
+    /// the certificate, and the redaction row together. A detection can be
+    /// redacted more than once.
     ///
     /// Runs in three phases so a pooled connection is never held across the slow
     /// work: the pre-flight reads, then the analysis load, inference, and object
@@ -223,7 +233,7 @@ impl WorkspaceRedactionService {
         // context are read back from the audit, recorded at detect time, and the
         // redacting account is named as who ran it. The applied report it returns,
         // the record of what was redacted, is persisted as the redaction's review
-        // audit.
+        // audit, and the certificate it issues beside it.
         let redacted_by = redacted_by.to_string();
         let request = AnonymizeRequest {
             policies: &inputs.policies,
@@ -232,9 +242,9 @@ impl WorkspaceRedactionService {
         };
         let anonymized = self.engine.anonymize(document, reviewed, &request).await?;
 
-        // Stage both produced objects (redacted document + review audit) outside the
-        // transaction — object writes are not transactional — then commit their blobs,
-        // document, audit, and redaction rows together. On rollback the staged objects
+        // Stage the produced objects (redacted document, review audit, certificate)
+        // outside the transaction — object writes are not transactional — then
+        // commit their blobs, document, and redaction rows together. On rollback the staged objects
         // are reclaimed so no orphaned bytes accrue. Retention comes from the
         // detection's snapshotted override (the run's own retention), so re-redacting
         // reflects what the detection ran under.
@@ -255,34 +265,44 @@ impl WorkspaceRedactionService {
                 anonymized.document.bytes,
             )
             .await?;
-        // Staging the review audit after the output means a failure here would strand
-        // the already-written output object (no blob to reclaim it); discard it first.
-        let staged_review = match self
+        // Each object staged after the output would strand the ones before it on
+        // failure (no blob to reclaim them), so a failure discards those first.
+        let staged_review = self
             .writer
-            .stage_review(
-                inputs.detection.workspace_id,
-                retention_override.as_ref(),
-                &retention,
-                &anonymized.report,
+            .stage_after(
+                &[&staged_output],
+                self.writer.stage_review(
+                    inputs.detection.workspace_id,
+                    retention_override.as_ref(),
+                    &retention,
+                    &anonymized.report,
+                ),
             )
-            .await
-        {
-            Ok(staged) => staged,
-            Err(err) => {
-                self.writer.discard_staged(&[&staged_output]).await;
-                return Err(err);
-            }
-        };
+            .await?;
+        let staged_certificate = self
+            .writer
+            .stage_after(
+                &[&staged_output, &staged_review],
+                self.writer.stage_certificate(
+                    inputs.detection.workspace_id,
+                    retention_override.as_ref(),
+                    &retention,
+                    &anonymized.certificate,
+                ),
+            )
+            .await?;
         Ok(Staged {
             output: staged_output,
             output_name,
             review: staged_review,
+            certificate: staged_certificate,
         })
     }
 
-    /// Redaction phase 3: commits the output document, the review audit blob, and
-    /// the redaction row together, reclaiming the staged objects on failure and
-    /// any staged object whose content deduplicated onto an existing blob.
+    /// Redaction phase 3: commits the output document, the review audit and
+    /// certificate blobs, and the redaction row together, reclaiming the staged
+    /// objects on failure and any staged object whose content deduplicated onto
+    /// an existing blob.
     async fn commit(
         &self,
         origin: event::EventOrigin<'_>,
@@ -290,14 +310,14 @@ impl WorkspaceRedactionService {
         inputs: &RedactInputs,
         staged: Staged,
     ) -> Result<WorkspaceRedaction> {
-        // A failure to connect leaves both staged objects with no blob row for the
+        // A failure to connect leaves the staged objects with no blob row for the
         // reaper to find, so discard them before returning, as every later
         // failure path does.
         let mut conn = match self.postgres.get_connection().await {
             Ok(conn) => conn,
             Err(err) => {
                 self.writer
-                    .discard_staged(&[&staged.output, &staged.review])
+                    .discard_staged(&[&staged.output, &staged.review, &staged.certificate])
                     .await;
                 return Err(err.into());
             }
@@ -326,6 +346,9 @@ impl WorkspaceRedactionService {
                 // insert) its blob to record the reference, then point the redaction at
                 // it via `review_audit_blob_id`.
                 let review_resolved = conn.find_or_create_blob(staged.review.blob.clone()).await?;
+                let certificate_resolved = conn
+                    .find_or_create_blob(staged.certificate.blob.clone())
+                    .await?;
                 let redaction = conn
                     .create_redaction(NewWorkspaceRedaction {
                         detection_id: inputs.detection.id,
@@ -333,6 +356,8 @@ impl WorkspaceRedactionService {
                         output_document_id: Some(output_document.id),
                         review_audit_blob_id: Some(review_resolved.id),
                         review_audit_expires_at: Some(staged.review.expires_at.into()),
+                        certificate_blob_id: Some(certificate_resolved.id),
+                        certificate_expires_at: Some(staged.certificate.expires_at.into()),
                     })
                     .await?;
                 conn.emit_event(
@@ -359,18 +384,20 @@ impl WorkspaceRedactionService {
                         .map(|blob| blob.storage_path),
                     None => None,
                 };
-                let review_path = Some(review_resolved.storage_path);
-                Ok::<_, Error>((redaction, output_path, review_path))
+                let review_path = review_resolved.storage_path;
+                let certificate_path = certificate_resolved.storage_path;
+                Ok::<_, Error>((redaction, output_path, review_path, certificate_path))
             })
             .await;
 
-        let (redaction, output_path, review_path) = match redaction {
+        let (redaction, output_path, review_path, certificate_path) = match redaction {
             Ok(committed) => committed,
             Err(err) => {
                 // The rows rolled back, so their staged objects are orphans: reclaim
-                // both (best effort — a failure only leaves them for a later sweep).
+                // them all (best effort — a failure only leaves them for a later
+                // sweep).
                 self.writer
-                    .discard_staged(&[&staged.output, &staged.review])
+                    .discard_staged(&[&staged.output, &staged.review, &staged.certificate])
                     .await;
                 return Err(err);
             }
@@ -379,12 +406,16 @@ impl WorkspaceRedactionService {
         // A committed blob whose content deduplicated onto an existing object leaves
         // the object staged for it orphaned (no row references it). Reclaim each
         // redundant staged object; best effort, a failure only defers it to a sweep.
-        if output_path.as_deref() != Some(staged.output.blob.storage_path.as_str()) {
-            self.writer.discard_staged(&[&staged.output]).await;
-        }
-        if review_path.as_deref() != Some(staged.review.blob.storage_path.as_str()) {
-            self.writer.discard_staged(&[&staged.review]).await;
-        }
+        let redundant: Vec<&StagedBlob> = [
+            (output_path.as_deref(), &staged.output),
+            (Some(review_path.as_str()), &staged.review),
+            (Some(certificate_path.as_str()), &staged.certificate),
+        ]
+        .into_iter()
+        .filter(|(committed, staged)| *committed != Some(staged.blob.storage_path.as_str()))
+        .map(|(_, staged)| staged)
+        .collect();
+        self.writer.discard_staged(&redundant).await;
 
         tracing::info!(
             target: TRACING_TARGET,
@@ -462,6 +493,221 @@ impl WorkspaceRedactionService {
             conn.find_account_refs(&reviewers).await?
         };
         Ok(ReviewAudit { report, accounts })
+    }
+
+    /// Loads a redaction's certificate, with the accounts it names: who
+    /// redacted, then each reviewer. The connection is released before the
+    /// object-store load.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the redaction does not exist in the workspace, or its
+    ///   certificate has been reclaimed.
+    /// - A storage or crypto error if loading the certificate fails.
+    /// - A database error if a connection or a query fails.
+    pub async fn certificate(
+        &self,
+        workspace_id: Uuid,
+        redaction_id: Uuid,
+    ) -> Result<RedactionCertificate> {
+        let (redaction, certificate) = self.load_certificate(workspace_id, redaction_id).await?;
+        let accounts = {
+            let mut conn = self.postgres.get_connection().await?;
+            conn.find_account_refs(&named_accounts(&certificate))
+                .await?
+        };
+        Ok(RedactionCertificate {
+            reference: CertificateReference::new(redaction.certificate_number),
+            certificate,
+            accounts,
+        })
+    }
+
+    /// Renders a redaction's certificate as a PDF, naming each account by name
+    /// and email, with the document's upload and the detection that found what
+    /// was redacted as the history only the server saw.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the redaction does not exist in the workspace, or its
+    ///   certificate has been reclaimed.
+    /// - A storage or crypto error if loading the certificate fails.
+    /// - An engine error if the page cannot be typeset.
+    /// - A database error if a connection or a query fails.
+    pub async fn certificate_pdf(
+        &self,
+        workspace_id: Uuid,
+        redaction_id: Uuid,
+    ) -> Result<CertificatePdf> {
+        let (redaction, certificate) = self.load_certificate(workspace_id, redaction_id).await?;
+
+        let (history, names) = {
+            let mut conn = self.postgres.get_connection().await?;
+            let mut events = Vec::new();
+            if let Some(detection) = conn
+                .find_workspace_detection_by_id(workspace_id, redaction.detection_id)
+                .await?
+            {
+                if let Some(document) = conn
+                    .find_document_in_workspace(workspace_id, detection.input_document_id)
+                    .await?
+                {
+                    events.push((
+                        document.created_at,
+                        document.account_id,
+                        "uploaded the file",
+                    ));
+                }
+                events.push((
+                    detection.started_at,
+                    detection.account_id,
+                    "ran the detection",
+                ));
+            }
+            let mut ids = named_accounts(&certificate);
+            ids.extend(events.iter().map(|(_, account, _)| *account));
+            let names = conn
+                .find_accounts(&ids)
+                .await?
+                .iter()
+                .map(|account| (account.id.to_string(), contact(account)))
+                .collect();
+            let history = events
+                .into_iter()
+                .map(|(at, account, action)| {
+                    let at = convert_timestamp(jiff::Timestamp::from(at))?;
+                    Ok(HistoryEvent::new(at, account.to_string(), action))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            (history, names)
+        };
+        let file_name = format!("{}.certificate.pdf", certificate.document.name);
+        let bytes = self
+            .engine
+            .render_certificate(
+                certificate,
+                CertificateReference::new(redaction.certificate_number),
+                history,
+                names,
+            )
+            .await?;
+        Ok(CertificatePdf { bytes, file_name })
+    }
+
+    /// Verifies the certificate `reference` for a reader who holds only that:
+    /// what it proves, without naming any account, reason, policy, or
+    /// document. Resolves across every workspace, so it needs no caller.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if no live redaction has that reference, or its
+    ///   certificate has been reclaimed.
+    /// - A storage or crypto error if loading the certificate fails.
+    /// - A database error if a connection or a query fails.
+    pub async fn verify_certificate(
+        &self,
+        reference: CertificateReference,
+    ) -> Result<CertificateProof> {
+        let not_found = || ErrorKind::NotFound.with_message("No certificate has this reference");
+        let (workspace_id, blob) = {
+            let mut conn = self.postgres.get_connection().await?;
+            let (redaction, workspace_id) = conn
+                .find_redaction_by_certificate_number(reference.number())
+                .await?
+                .ok_or_else(not_found)?;
+            // A reclaimed certificate is the same answer as none: a reader
+            // learns nothing about a redaction it cannot verify.
+            let blob = self
+                .reader
+                .resolve_certificate_blob(&mut conn, &redaction)
+                .await
+                .map_err(|err| match err.kind() {
+                    ErrorKind::NotFound => not_found(),
+                    _ => err,
+                })?;
+            (workspace_id, blob)
+        };
+        let certificate = self.reader.load_certificate(workspace_id, &blob).await?;
+
+        Ok(CertificateProof {
+            reference,
+            issuer: self.engine.certificate_issuer().to_owned(),
+            issued_at: convert_timestamp(certificate.issued_at)?,
+            output_sha256: certificate.document.output.to_string(),
+            withheld: label_counts(certificate.withheld_by_label()),
+            disclosed: label_counts(certificate.disclosed_by_label()),
+        })
+    }
+
+    /// Loads a redaction scoped to the workspace and its certificate, releasing
+    /// the connection before the object-store load.
+    async fn load_certificate(
+        &self,
+        workspace_id: Uuid,
+        redaction_id: Uuid,
+    ) -> Result<(WorkspaceRedaction, Certificate)> {
+        let (redaction, blob) = {
+            let mut conn = self.postgres.get_connection().await?;
+            let redaction = find_redaction(&mut conn, workspace_id, redaction_id).await?;
+            let blob = self
+                .reader
+                .resolve_certificate_blob(&mut conn, &redaction)
+                .await?;
+            (redaction, blob)
+        };
+        let certificate = self.reader.load_certificate(workspace_id, &blob).await?;
+        Ok((redaction, certificate))
+    }
+}
+
+/// The accounts a certificate names, each once: who redacted, then each
+/// reviewer in the order the certificate first lists a decision of theirs. A
+/// name that is not an account id is skipped.
+fn named_accounts(certificate: &Certificate) -> Vec<Uuid> {
+    let names = std::iter::once(certificate.redacted_by.as_str()).chain(
+        certificate
+            .redaction
+            .decisions
+            .iter()
+            .map(|decision| decision.by.as_str()),
+    );
+    let mut accounts = Vec::new();
+    for account in names.filter_map(|name| name.parse::<Uuid>().ok()) {
+        if !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    accounts
+}
+
+/// A certificate's counts by label, keyed by each label's id.
+fn label_counts(counts: BTreeMap<&LabelRef, usize>) -> BTreeMap<String, usize> {
+    counts
+        .into_iter()
+        .map(|(label, count)| (label.to_string(), count))
+        .collect()
+}
+
+/// Carries a timestamp across jiff's major versions: the engine's are jiff 1's,
+/// the server's jiff 0.2's. RFC 3339 carries one into the other losslessly.
+fn convert_timestamp<T: FromStr>(at: impl Display) -> Result<T>
+where
+    T::Err: Display,
+{
+    at.to_string().parse().map_err(|err: T::Err| {
+        ErrorKind::InternalServerError
+            .with_message("Failed to convert a timestamp")
+            .with_context(err.to_string())
+    })
+}
+
+/// An account as a certificate's reader sees it: its display name and email
+/// (`Jane Doe <jane@example.com>`), or its email alone when it has no display
+/// name.
+fn contact(account: &Account) -> String {
+    match &account.display_name {
+        Some(display_name) => format!("{display_name} <{}>", account.email_address),
+        None => account.email_address.clone(),
     }
 }
 
