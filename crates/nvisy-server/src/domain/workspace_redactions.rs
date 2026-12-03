@@ -609,25 +609,31 @@ impl WorkspaceRedactionService {
         reference: CertificateReference,
     ) -> Result<CertificateProof> {
         let not_found = || ErrorKind::NotFound.with_message("No certificate has this reference");
+        // A reclaimed certificate, whether its pointer was cleared or its bytes
+        // purged mid-read, is the same answer as none: a reader learns nothing
+        // about a redaction it cannot verify.
+        let reclaimed = |err: Error| match err.kind() {
+            ErrorKind::NotFound => not_found(),
+            _ => err,
+        };
         let (workspace_id, blob) = {
             let mut conn = self.postgres.get_connection().await?;
             let (redaction, workspace_id) = conn
                 .find_redaction_by_certificate_number(reference.number())
                 .await?
                 .ok_or_else(not_found)?;
-            // A reclaimed certificate is the same answer as none: a reader
-            // learns nothing about a redaction it cannot verify.
             let blob = self
                 .reader
                 .resolve_certificate_blob(&mut conn, &redaction)
                 .await
-                .map_err(|err| match err.kind() {
-                    ErrorKind::NotFound => not_found(),
-                    _ => err,
-                })?;
+                .map_err(reclaimed)?;
             (workspace_id, blob)
         };
-        let certificate = self.reader.load_certificate(workspace_id, &blob).await?;
+        let certificate = self
+            .reader
+            .load_certificate(workspace_id, &blob)
+            .await
+            .map_err(reclaimed)?;
 
         Ok(CertificateProof {
             reference,

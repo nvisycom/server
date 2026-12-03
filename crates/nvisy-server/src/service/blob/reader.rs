@@ -224,9 +224,11 @@ impl ArtifactReader {
     ///
     /// # Errors
     ///
+    /// - `NotFound` if the object is missing from storage (its bytes were purged
+    ///   after the blob was looked up).
     /// - `InternalServerError` if the blob's storage path is not a valid audit
-    ///   key, if the object is missing from storage, if reading its bytes fails,
-    ///   if decrypting them fails, or if the certificate cannot be decoded.
+    ///   key, if reading its bytes fails, if decrypting them fails, or if the
+    ///   certificate cannot be decoded.
     /// - A storage error if the object store rejects the read.
     pub async fn load_certificate(
         &self,
@@ -237,8 +239,7 @@ impl ArtifactReader {
             .read_decrypted::<AuditKey>(workspace_id, &certificate_blob.storage_path, "certificate")
             .await?
             .ok_or_else(|| {
-                ErrorKind::InternalServerError
-                    .with_message("The certificate is missing from storage")
+                ErrorKind::NotFound.with_message("The certificate is missing from storage")
             })?;
         serde_json::from_slice(&plaintext).map_err(|err| {
             ErrorKind::InternalServerError
