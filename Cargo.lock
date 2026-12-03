@@ -3345,7 +3345,7 @@ dependencies = [
 [[package]]
 name = "elide-bentoml"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "base64 0.23.1",
  "bentoml",
@@ -3624,7 +3624,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "bytes",
  "csv",
@@ -3647,7 +3647,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-certificate"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "bytes",
  "elide",
@@ -3668,7 +3668,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-core"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "elide",
  "getrandom 0.4.3",
@@ -3680,7 +3680,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-deployment"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "elide",
  "elide-runtime-core",
@@ -3693,7 +3693,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-governance"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "elide",
  "elide-runtime-core",
@@ -3707,7 +3707,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-provider"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "elide",
  "elide-bentoml",
@@ -3725,7 +3725,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-review"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "elide",
  "elide-runtime-core",
@@ -3738,7 +3738,7 @@ dependencies = [
 [[package]]
 name = "elide-runtime-template"
 version = "0.1.0"
-source = "git+https://github.com/nvisycom/elide-runtime?rev=1dcb09fe75d3787f2d5ae31650a37e57c864664e#1dcb09fe75d3787f2d5ae31650a37e57c864664e"
+source = "git+https://github.com/nvisycom/elide-runtime?rev=6e6d5f097a91bf6902977103b6264a1775886c63#6e6d5f097a91bf6902977103b6264a1775886c63"
 dependencies = [
  "elide",
  "elide-runtime-core",

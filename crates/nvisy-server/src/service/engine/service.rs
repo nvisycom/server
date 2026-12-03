@@ -1,6 +1,6 @@
 //! The injectable redaction-engine service.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use derive_more::Deref;
 use elide_runtime::certificate::HistoryEvent;
@@ -11,6 +11,7 @@ use elide_runtime::file::Document;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::{Deployment, Provider, RequestContext};
 use elide_runtime::{Analyzed, Certificate, Engine};
+use uuid::Uuid;
 
 use super::certificate::{CertificateIssuer, CertificateReference};
 use super::config::{self, EngineConfig};
@@ -114,7 +115,7 @@ impl EngineService {
 
     /// Renders the certificate `reference` as a PDF on a blocking thread, on the
     /// deployment's letterhead with `history` as the events only the server
-    /// saw, printing each account id `names` maps by its name.
+    /// saw, printing each account in `names` by its name.
     ///
     /// Typesetting is CPU-bound, so it runs off the async workers, as
     /// [`analyze_blocking`](Self::analyze_blocking) does.
@@ -130,7 +131,7 @@ impl EngineService {
         certificate: Certificate,
         reference: CertificateReference,
         history: Vec<HistoryEvent>,
-        names: Vec<(String, String)>,
+        names: HashMap<Uuid, String>,
     ) -> EngineResult<Vec<u8>> {
         let letterhead = self.certificates.letterhead(reference, history, names);
         tokio::task::spawn_blocking(move || certificate.to_pdf(&letterhead))

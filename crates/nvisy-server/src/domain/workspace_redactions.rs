@@ -570,7 +570,7 @@ impl WorkspaceRedactionService {
                 .find_accounts(&ids)
                 .await?
                 .iter()
-                .map(|account| (account.id.to_string(), contact(account)))
+                .map(|account| (account.id, contact(account)))
                 .collect();
             let history = events
                 .into_iter()

@@ -2,12 +2,14 @@
 //! deployment's letterhead.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
 use elide_runtime::certificate::{HistoryEvent, Letterhead};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uuid::Uuid;
 
 /// What a certificate's reference starts with.
 const PREFIX: &str = "CERT-";
@@ -108,16 +110,19 @@ pub(super) struct CertificateIssuer {
 
 impl CertificateIssuer {
     /// The letterhead of the certificate `reference`: the issuer, the
-    /// reference, its verification link, `history`, and the `names` its
-    /// account ids print as.
+    /// reference, its verification link, `history`, and the name each
+    /// account in `names` prints as.
     pub(super) fn letterhead(
         &self,
         reference: CertificateReference,
         history: Vec<HistoryEvent>,
-        names: Vec<(String, String)>,
+        names: HashMap<Uuid, String>,
     ) -> Letterhead {
         let reference = reference.to_string();
-        let mut letterhead = Letterhead::new(self.issuer.clone()).with_names(names);
+        let mut letterhead = names.into_iter().fold(
+            Letterhead::new(self.issuer.clone()),
+            |letterhead, (account, name)| letterhead.with_name(account.to_string(), name),
+        );
         if let Some(template) = &self.verify_url {
             letterhead = letterhead.with_verify_url(template.replace("{reference}", &reference));
         }
@@ -167,7 +172,7 @@ mod tests {
         let letterhead = issuer.letterhead(
             CertificateReference::new(48_210_375),
             Vec::new(),
-            Vec::new(),
+            HashMap::new(),
         );
         assert_eq!(
             letterhead.verify_url.as_deref(),
@@ -185,7 +190,7 @@ mod tests {
         let letterhead = issuer.letterhead(
             CertificateReference::new(48_210_375),
             Vec::new(),
-            Vec::new(),
+            HashMap::new(),
         );
         assert!(letterhead.verify_url.is_none());
     }
