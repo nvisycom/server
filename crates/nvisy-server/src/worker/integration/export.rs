@@ -5,14 +5,19 @@
 //! export so a later run does not push it again. Stateless beyond its [`Infra`]
 //! and connector, so it is cheap to clone.
 
+use std::collections::HashSet;
 use std::io;
 use std::str::FromStr;
 
 use bytes::Bytes;
 use futures::{Stream, TryStreamExt};
 use nvisy_core::{ByteStream, Error as CoreError, FileUpload};
+use nvisy_postgres::PgConn;
 use nvisy_postgres::model::{Blob, WorkspaceConnection, WorkspaceDocument};
-use nvisy_postgres::query::{DocumentWithBlob, WorkspaceDocumentRepository};
+use nvisy_postgres::query::{
+    DocumentWithBlob, WorkspaceDocumentRepository, WorkspaceRedactionRepository,
+};
+use nvisy_postgres::types::DocumentKind;
 use nvisy_s3::DocumentKey;
 use tokio::io::AsyncRead;
 use tokio_util::io::ReaderStream;
@@ -22,6 +27,7 @@ use super::connector::Connector;
 use super::count_transferred;
 use super::file_source::FileSource;
 use super::naming::{export_key, mime_from_extension};
+use crate::domain::review_settings;
 use crate::response::{ErrorKind, Result};
 use crate::service::{ConnectionConfig, CryptoService, Infra};
 
@@ -34,6 +40,45 @@ const EXPORT_PREFIX_REDACTED: &str = "redacted/";
 
 /// Object-store key prefix for manually exported files.
 const EXPORT_PREFIX_SELECTED: &str = "exports/";
+
+/// Keeps the files among `files` that may leave the workspace: every original,
+/// and, where the workspace gates downloads, only the redacted files whose
+/// redaction a review approved and no later approval replaced. Each one held
+/// back is logged and dropped.
+async fn released(
+    conn: &mut PgConn,
+    workspace_id: Uuid,
+    files: Vec<DocumentWithBlob>,
+) -> Result<Vec<DocumentWithBlob>> {
+    if !review_settings(conn, workspace_id).await?.gate_downloads {
+        return Ok(files);
+    }
+    let redacted: Vec<Uuid> = files
+        .iter()
+        .filter(|file| file.document.kind == DocumentKind::Redacted)
+        .map(|file| file.document.id)
+        .collect();
+    let approved: HashSet<Uuid> = conn
+        .list_approved_outputs(workspace_id, &redacted)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(files
+        .into_iter()
+        .filter(|file| {
+            let held = file.document.kind == DocumentKind::Redacted
+                && !approved.contains(&file.document.id);
+            if held {
+                tracing::debug!(
+                    target: TRACING_TARGET,
+                    file_id = %file.document.id,
+                    "Holding back a redacted file no review has released",
+                );
+            }
+            !held
+        })
+        .collect())
+}
 
 /// Exports workspace files out to a connection.
 #[derive(Clone)]
@@ -62,7 +107,8 @@ impl Exporter {
     }
 
     /// Exports a caller-selected set of workspace files to the connection, each
-    /// as a new provider file. Ids not found in the workspace are skipped.
+    /// as a new provider file. Ids not found in the workspace, and redacted
+    /// files held back until a review approves them, are skipped.
     /// Returns the number exported. Backs the manual export endpoint.
     #[tracing::instrument(
         name = "sync.export_selected",
@@ -90,7 +136,7 @@ impl Exporter {
                     "Skipping export of files not found in the workspace or with reclaimed content",
                 );
             }
-            files
+            released(&mut conn, connection.workspace_id, files).await?
         };
         let exported = self
             .export_files(connection, config, files, EXPORT_PREFIX_SELECTED)
@@ -101,7 +147,9 @@ impl Exporter {
     }
 
     /// Exports every redacted output in the connection's workspace that has not
-    /// yet been exported to this connection. Backs scheduled export syncs.
+    /// yet been exported to this connection and may leave the workspace. Backs
+    /// scheduled export syncs. One held back until a review approves it is not
+    /// recorded, so a later run exports it once one does.
     ///
     /// Each redacted file is streamed out and its export recorded so a later run
     /// does not push it again. A single file failing is logged and skipped rather
@@ -120,8 +168,10 @@ impl Exporter {
 
         let pending = {
             let mut conn = self.infra.postgres.get_connection().await?;
-            conn.redacted_documents_not_exported(connection.workspace_id, connection.id)
-                .await?
+            let pending = conn
+                .redacted_documents_not_exported(connection.workspace_id, connection.id)
+                .await?;
+            released(&mut conn, connection.workspace_id, pending).await?
         };
         let exported = self
             .export_files(connection, config, pending, EXPORT_PREFIX_REDACTED)

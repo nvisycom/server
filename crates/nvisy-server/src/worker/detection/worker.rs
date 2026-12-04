@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use super::job::{DetectionJob, DetectionStream, broadcast_status};
 use super::support::{FailDetection, FailOutcome, fail_detection, resolve_policies_by_ids};
+use crate::domain::detection_decisions;
 use crate::extract::SecurityContext;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::{ArtifactReader, ArtifactWriter, EngineService, Infra, StagedBlob, event};
@@ -84,12 +85,9 @@ impl Worker for DetectionWorker {
             .event_subscriber::<DetectionStream>()
             .consume(self.concurrency, &cancel, move |job, _delivery| {
                 let worker = worker.clone();
-                async move {
-                    // reason: detection job future is inherently large; boxing would only move the allocation
-                    #[allow(clippy::large_futures)]
-                    let settle = worker.run_job(job).await;
-                    settle
-                }
+                // The job's future is large; on the heap it keeps each consumer
+                // task's stack small.
+                async move { Box::pin(worker.run_job(job)).await }
             })
             .await?;
         Ok(())
@@ -266,8 +264,6 @@ impl DetectionWorker {
     /// inputs under a connection and releases it, phase 2 runs the (slow) document
     /// build, analysis, and audit staging with no connection held, and phase 3
     /// re-acquires a connection only for the finalize transaction.
-    // reason: long but cohesive; splitting adds no clarity
-    #[allow(clippy::too_many_lines)]
     async fn detect(
         &self,
         job: &DetectionJob,
@@ -341,6 +337,7 @@ impl DetectionWorker {
             .analyze_blocking(engine_document, policies, request)
             .await?;
         let audit = &analyzed.audit;
+        let finding_count = detection_decisions::finding_count(&audit.report);
 
         // Write the (non-transactional) audit object first, then commit its blob
         // and base-audit row together with the detection's status in one
@@ -455,6 +452,8 @@ impl DetectionWorker {
                             intermediate_expires_at: Some(intermediate_expires_at),
                             audit_blob_id: Some(Some(audit_resolved.id)),
                             audit_expires_at: Some(Some(audit_blob.expires_at.into())),
+                            base_finding_count: Some(Some(finding_count)),
+                            finding_count: Some(Some(finding_count)),
                             ..Default::default()
                         },
                     )

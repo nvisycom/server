@@ -109,11 +109,9 @@ impl ServerConfig {
         self.host.is_unspecified()
     }
 
-    /// Returns whether TLS is configured.
-    // reason: reads as a config accessor alongside the other `&self` queries.
-    #[allow(clippy::unused_self)]
+    /// Returns whether this build serves TLS.
     #[must_use]
-    pub const fn is_tls_enabled(&self) -> bool {
+    pub const fn is_tls_enabled() -> bool {
         cfg!(feature = "tls")
     }
 
@@ -123,7 +121,7 @@ impl ServerConfig {
             target: TRACING_TARGET_CONFIG,
             host = %self.host,
             port = self.port,
-            tls = self.is_tls_enabled(),
+            tls = Self::is_tls_enabled(),
             shutdown_timeout = ?self.shutdown_timeout,
             "Server configuration"
         );

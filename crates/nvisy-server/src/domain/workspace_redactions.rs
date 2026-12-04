@@ -4,27 +4,32 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::str::FromStr;
 
-use elide_runtime::certificate::HistoryEvent;
+use elide_runtime::AnonymizeRequest;
+use elide_runtime::certificate::{CertificateApproval, DocumentCertificate, HistoryEvent};
 use elide_runtime::elide::entity::LabelRef;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::KeyConfig;
 use elide_runtime::review::EditSet;
-use elide_runtime::{AnonymizeRequest, Certificate};
 use nvisy_postgres::model::{
     Account, Blob, NewWorkspaceDocument, NewWorkspaceRedaction, Workspace,
     WorkspaceDetection as WorkspaceDetectionModel, WorkspaceDocument, WorkspaceRedaction,
+    WorkspaceReviewApproval,
 };
 use nvisy_postgres::query::{
-    AccountRepository, DetectionEditRepository, WorkspaceBlobRepository,
+    AccountRepository, DetectionEditRepository, RedactionReviewState, WorkspaceBlobRepository,
     WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspaceRedactionRepository,
+    WorkspaceRepository, WorkspaceReviewRepository,
 };
 use nvisy_postgres::types::{
-    CursorPage, CursorPagination, DocumentKind, RedactionFilter, TimeCursor, WithAccountRef,
+    CursorPage, CursorPagination, DocumentKind, RedactionFilter, ReviewSettings, TimeCursor,
+    WithAccountRef,
 };
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
-use crate::domain::output::{CertificatePdf, CertificateProof, RedactionCertificate, ReviewAudit};
+use crate::domain::output::{
+    CertificateAction, CertificatePdf, CertificateProof, RedactionCertificate, ReviewAudit,
+};
 use crate::domain::{WorkspaceDetectionService, detection_decisions};
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
@@ -495,8 +500,8 @@ impl WorkspaceRedactionService {
         Ok(ReviewAudit { report, accounts })
     }
 
-    /// Loads a redaction's certificate, with the accounts it names: who
-    /// redacted, then each reviewer. The connection is released before the
+    /// Loads a redaction's certificate, with its status, its activity, and the
+    /// accounts the activity names. The connection is released before the
     /// object-store load.
     ///
     /// # Errors
@@ -511,21 +516,28 @@ impl WorkspaceRedactionService {
         redaction_id: Uuid,
     ) -> Result<RedactionCertificate> {
         let (redaction, certificate) = self.load_certificate(workspace_id, redaction_id).await?;
-        let accounts = {
-            let mut conn = self.postgres.get_connection().await?;
-            conn.find_account_refs(&named_accounts(&certificate))
-                .await?
-        };
+        let mut conn = self.postgres.get_connection().await?;
+        let (approval, approvals) = review_of(&mut conn, workspace_id, &redaction).await?;
+        let history = history(&mut conn, workspace_id, &redaction, &approvals).await?;
+        let activity = certificate.activity(&history);
+        let accounts = conn
+            .find_account_refs(&named_accounts(
+                activity.iter().map(|entry| entry.by.as_str()),
+            ))
+            .await?;
         Ok(RedactionCertificate {
             reference: CertificateReference::new(redaction.certificate_number),
+            issuer: self.engine.certificate_issuer().to_owned(),
+            status: certificate.status(approval),
+            approval,
             certificate,
+            activity,
             accounts,
         })
     }
 
-    /// Renders a redaction's certificate as a PDF, naming each account by name
-    /// and email, with the document's upload and the detection that found what
-    /// was redacted as the history only the server saw.
+    /// Renders a redaction's certificate as a PDF, with its status and its
+    /// activity, naming each account by name and email.
     ///
     /// # Errors
     ///
@@ -540,46 +552,20 @@ impl WorkspaceRedactionService {
         redaction_id: Uuid,
     ) -> Result<CertificatePdf> {
         let (redaction, certificate) = self.load_certificate(workspace_id, redaction_id).await?;
-
-        let (history, names) = {
+        let (approval, history, names) = {
             let mut conn = self.postgres.get_connection().await?;
-            let mut events = Vec::new();
-            if let Some(detection) = conn
-                .find_workspace_detection_by_id(workspace_id, redaction.detection_id)
-                .await?
-            {
-                if let Some(document) = conn
-                    .find_document_in_workspace(workspace_id, detection.input_document_id)
-                    .await?
-                {
-                    events.push((
-                        document.created_at,
-                        document.account_id,
-                        "uploaded the file",
-                    ));
-                }
-                events.push((
-                    detection.started_at,
-                    detection.account_id,
-                    "ran the detection",
-                ));
-            }
-            let mut ids = named_accounts(&certificate);
-            ids.extend(events.iter().map(|(_, account, _)| *account));
+            let (approval, approvals) = review_of(&mut conn, workspace_id, &redaction).await?;
+            let history = history(&mut conn, workspace_id, &redaction, &approvals).await?;
+            let activity = certificate.activity(&history);
             let names = conn
-                .find_accounts(&ids)
+                .find_accounts(&named_accounts(
+                    activity.iter().map(|entry| entry.by.as_str()),
+                ))
                 .await?
                 .iter()
                 .map(|account| (account.id, contact(account)))
                 .collect();
-            let history = events
-                .into_iter()
-                .map(|(at, account, action)| {
-                    let at = convert_timestamp(jiff::Timestamp::from(at))?;
-                    Ok(HistoryEvent::new(at, account.to_string(), action))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            (history, names)
+            (approval, history, names)
         };
         let file_name = format!("{}.certificate.pdf", certificate.document.name);
         let bytes = self
@@ -587,6 +573,7 @@ impl WorkspaceRedactionService {
             .render_certificate(
                 certificate,
                 CertificateReference::new(redaction.certificate_number),
+                approval,
                 history,
                 names,
             )
@@ -616,7 +603,7 @@ impl WorkspaceRedactionService {
             ErrorKind::NotFound => not_found(),
             _ => err,
         };
-        let (workspace_id, blob) = {
+        let (workspace_id, blob, approval) = {
             let mut conn = self.postgres.get_connection().await?;
             let (redaction, workspace_id) = conn
                 .find_redaction_by_certificate_number(reference.number())
@@ -627,7 +614,8 @@ impl WorkspaceRedactionService {
                 .resolve_certificate_blob(&mut conn, &redaction)
                 .await
                 .map_err(reclaimed)?;
-            (workspace_id, blob)
+            let (approval, _) = review_of(&mut conn, workspace_id, &redaction).await?;
+            (workspace_id, blob, approval)
         };
         let certificate = self
             .reader
@@ -639,10 +627,31 @@ impl WorkspaceRedactionService {
             reference,
             issuer: self.engine.certificate_issuer().to_owned(),
             issued_at: convert_timestamp(certificate.issued_at)?,
+            status: certificate.status(approval),
+            approval,
             output_sha256: certificate.document.output.to_string(),
             withheld: label_counts(certificate.withheld_by_label()),
             disclosed: label_counts(certificate.disclosed_by_label()),
         })
+    }
+
+    /// Checks that the redacted document `document_id` may be downloaded: where
+    /// the workspace gates downloads, only once a review has approved the
+    /// redaction that wrote it, and not once another redaction replaced it.
+    ///
+    /// # Errors
+    ///
+    /// - `Forbidden` if the workspace gates downloads and no review has
+    ///   approved the redaction, another redaction replaced it, or the
+    ///   redaction was deleted.
+    /// - A database error if a connection or a query fails.
+    pub async fn check_download(&self, workspace_id: Uuid, document_id: Uuid) -> Result<()> {
+        let mut conn = self.postgres.get_connection().await?;
+        let settings = review_settings(&mut conn, workspace_id).await?;
+        match release_hold(&mut conn, workspace_id, settings, document_id).await? {
+            None => Ok(()),
+            Some(hold) => Err(ErrorKind::Forbidden.with_message(hold)),
+        }
     }
 
     /// Loads a redaction scoped to the workspace and its certificate, releasing
@@ -651,7 +660,7 @@ impl WorkspaceRedactionService {
         &self,
         workspace_id: Uuid,
         redaction_id: Uuid,
-    ) -> Result<(WorkspaceRedaction, Certificate)> {
+    ) -> Result<(WorkspaceRedaction, DocumentCertificate)> {
         let (redaction, blob) = {
             let mut conn = self.postgres.get_connection().await?;
             let redaction = find_redaction(&mut conn, workspace_id, redaction_id).await?;
@@ -666,19 +675,134 @@ impl WorkspaceRedactionService {
     }
 }
 
-/// The accounts a certificate names, each once: who redacted, then each
-/// reviewer in the order the certificate first lists a decision of theirs. A
-/// name that is not an account id is skipped.
-fn named_accounts(certificate: &Certificate) -> Vec<Uuid> {
-    let names = std::iter::once(certificate.redacted_by.as_str()).chain(
-        certificate
-            .redaction
-            .decisions
-            .iter()
-            .map(|decision| decision.by.as_str()),
-    );
+/// Where `redaction` stands in its document's reviews under the workspace's
+/// review settings, with the approvals that put it there.
+async fn review_of(
+    conn: &mut PgConn,
+    workspace_id: Uuid,
+    redaction: &WorkspaceRedaction,
+) -> Result<(CertificateApproval, Vec<WorkspaceReviewApproval>)> {
+    let settings = review_settings(conn, workspace_id).await?;
+    let state = conn.redaction_review_state(redaction).await?;
+    Ok((approval(&state, settings), state.approvals))
+}
+
+/// What the server saw happen to `redaction`'s file that the certificate does
+/// not record, oldest first: the document's upload, the detection's run, and
+/// each of `approvals`. A document or detection since deleted leaves its event
+/// out.
+async fn history(
+    conn: &mut PgConn,
+    workspace_id: Uuid,
+    redaction: &WorkspaceRedaction,
+    approvals: &[WorkspaceReviewApproval],
+) -> Result<Vec<HistoryEvent<CertificateAction>>> {
+    let event = |at: jiff::Timestamp, by: Uuid, action| -> Result<_> {
+        Ok(HistoryEvent::new(
+            convert_timestamp(at)?,
+            by.to_string(),
+            action,
+        ))
+    };
+    let mut history = Vec::new();
+    if let Some(detection) = conn
+        .find_workspace_detection_by_id(workspace_id, redaction.detection_id)
+        .await?
+    {
+        if let Some(document) = conn
+            .find_document_in_workspace(workspace_id, detection.input_document_id)
+            .await?
+        {
+            history.push(event(
+                document.created_at.into(),
+                document.account_id,
+                CertificateAction::Uploaded,
+            )?);
+        }
+        history.push(event(
+            detection.started_at.into(),
+            detection.account_id,
+            CertificateAction::Detected,
+        )?);
+    }
+    for approved in approvals {
+        history.push(event(
+            approved.approved_at.into(),
+            approved.account_id,
+            CertificateAction::Approved,
+        )?);
+    }
+    Ok(history)
+}
+
+/// Why the redacted document `document_id` may not be downloaded yet, or
+/// `None` when it may: under `settings` that gate downloads, only once a
+/// review has approved the redaction that wrote it, and not once another
+/// redaction replaced it.
+async fn release_hold(
+    conn: &mut PgConn,
+    workspace_id: Uuid,
+    settings: ReviewSettings,
+    document_id: Uuid,
+) -> Result<Option<&'static str>> {
+    if !settings.gate_downloads {
+        return Ok(None);
+    }
+    let Some(redaction) = conn
+        .find_redaction_by_output(workspace_id, document_id)
+        .await?
+    else {
+        return Ok(Some(
+            "This redacted file's redaction was deleted, so no review can release it",
+        ));
+    };
+    let state = conn.redaction_review_state(&redaction).await?;
+    Ok(match approval(&state, settings) {
+        CertificateApproval::Approved => None,
+        CertificateApproval::Superseded => {
+            Some("A review approved another redaction of this document in this file's place")
+        }
+        CertificateApproval::Pending | CertificateApproval::Untracked => {
+            Some("This workspace releases a redacted file only once a review approves it")
+        }
+    })
+}
+
+/// A workspace's review settings.
+pub(crate) async fn review_settings(
+    conn: &mut PgConn,
+    workspace_id: Uuid,
+) -> Result<ReviewSettings> {
+    Ok(conn
+        .find_workspace_by_id(workspace_id)
+        .await?
+        .ok_or_else(|| Error::not_found(Resource::Workspace))?
+        .settings
+        .or_default()
+        .review)
+}
+
+/// Where a redaction stands in the review its workspace's `settings` ask
+/// for, from what its document's reviews say about it: replaced by a later
+/// approval of another redaction, approved, awaiting a decision (or one the
+/// workspace requires), or untracked.
+fn approval(state: &RedactionReviewState, settings: ReviewSettings) -> CertificateApproval {
+    if state.superseded {
+        CertificateApproval::Superseded
+    } else if state.approved {
+        CertificateApproval::Approved
+    } else if state.open || settings.required {
+        CertificateApproval::Pending
+    } else {
+        CertificateApproval::Untracked
+    }
+}
+
+/// The accounts named in `by`, each once, in the order first named. A name
+/// that is not an account id is skipped.
+fn named_accounts<'a>(by: impl Iterator<Item = &'a str>) -> Vec<Uuid> {
     let mut accounts = Vec::new();
-    for account in names.filter_map(|name| name.parse::<Uuid>().ok()) {
+    for account in by.filter_map(|name| name.parse::<Uuid>().ok()) {
         if !accounts.contains(&account) {
             accounts.push(account);
         }
@@ -727,4 +851,55 @@ async fn find_redaction(
     conn.find_redaction_in_workspace(workspace_id, redaction_id)
         .await?
         .ok_or_else(|| Error::not_found(Resource::Redaction))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(approved: bool, superseded: bool, open: bool) -> RedactionReviewState {
+        RedactionReviewState {
+            approved,
+            superseded,
+            open,
+            approvals: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_later_approval_outranks_this_one_and_this_one_an_open_review() {
+        let optional = ReviewSettings::default();
+        assert_eq!(
+            approval(&state(true, true, true), optional),
+            CertificateApproval::Superseded
+        );
+        assert_eq!(
+            approval(&state(true, false, true), optional),
+            CertificateApproval::Approved
+        );
+        assert_eq!(
+            approval(&state(false, false, true), optional),
+            CertificateApproval::Pending
+        );
+        assert_eq!(
+            approval(&state(false, false, false), optional),
+            CertificateApproval::Untracked
+        );
+    }
+
+    #[test]
+    fn a_required_review_holds_a_redaction_none_has_approved() {
+        let required = ReviewSettings {
+            required: true,
+            ..ReviewSettings::default()
+        };
+        assert_eq!(
+            approval(&state(false, false, false), required),
+            CertificateApproval::Pending
+        );
+        assert_eq!(
+            approval(&state(true, false, false), required),
+            CertificateApproval::Approved
+        );
+    }
 }

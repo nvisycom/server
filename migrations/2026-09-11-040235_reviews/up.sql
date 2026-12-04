@@ -272,6 +272,271 @@ COMMENT ON COLUMN workspace_review_events.actor_account_id IS 'Account that perf
 COMMENT ON COLUMN workspace_review_events.target IS 'Event-specific detail (the new name, the approved redaction id, an assignee); NULL when none';
 COMMENT ON COLUMN workspace_review_events.created_at IS 'Timestamp when the event happened';
 
+-- Where an original document stands in its workflow.
+CREATE TYPE DOCUMENT_STAGE AS ENUM (
+    'uploaded',     -- It has no live detection
+    'detecting',    -- Its latest detection has not finished
+    'failed',       -- Its latest detection failed
+    'detected',     -- Its latest detection finished, and nothing below holds
+    'redacted',     -- Its latest detection has a live redaction
+    'in_review',    -- A review of it awaits a decision
+    'approved'      -- Its latest approved review approved a redaction of its latest detection
+);
+
+COMMENT ON TYPE DOCUMENT_STAGE IS 'Where an original document stands in its workflow.';
+
+-- What each live original document's detections, redactions, and reviews add
+-- up to, kept current by the triggers below: the document list reads, filters,
+-- and pages by it in one join, and a redaction's certificate and download gate
+-- read its approval from it. Kept apart from workspace_documents so a change
+-- here is not an edit of the document (its updated_at stays put). A redacted or
+-- deleted document has no row.
+CREATE TABLE workspace_document_states (
+    document_id           UUID              PRIMARY KEY REFERENCES workspace_documents (id) ON DELETE CASCADE,
+
+    -- Where it stands in its workflow, the first that holds:
+    --   failed / detecting  the latest detection failed, or has not finished
+    --   in_review           a review of it awaits a decision
+    --   approved            the approved redaction is of the latest detection
+    --   redacted            the latest detection has a live redaction
+    --   detected            the latest detection finished
+    --   uploaded            it has no live detection
+    stage                 DOCUMENT_STAGE    NOT NULL,
+
+    -- Its latest live detection, by when it started; NULL with none.
+    latest_detection_id   UUID              DEFAULT NULL REFERENCES workspace_detections (id) ON DELETE SET NULL,
+
+    -- Whether any live detection of it has a live redaction.
+    has_redaction         BOOLEAN           NOT NULL,
+
+    -- Whether a review of it awaits a decision: in review, changes
+    -- requested, or partially approved.
+    has_open_review       BOOLEAN           NOT NULL,
+
+    -- The live output of its latest approved review, by when that review
+    -- reached its quorum, and that time. Every other redaction made before it
+    -- is superseded. NULL with no such review. The refresh writes the two
+    -- together; the reference only keeps a deleted redaction's id from
+    -- dangling until it runs.
+    approved_redaction_id UUID              DEFAULT NULL REFERENCES workspace_redactions (id) ON DELETE SET NULL,
+    approved_at           TIMESTAMPTZ       DEFAULT NULL
+);
+
+-- The documents at a stage (backs the document list's stage filter).
+CREATE INDEX workspace_document_states_stage_idx
+    ON workspace_document_states (stage, document_id);
+
+-- Works out a document's state from its detections, redactions, and reviews,
+-- and stores it, or removes it when the document is not a live original.
+CREATE FUNCTION refresh_workspace_document_state(p_document_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    latest_id          UUID;
+    latest_status      DETECTION_STATUS;
+    approved_id        UUID;
+    approved_detection UUID;
+    approved_time      TIMESTAMPTZ;
+    open_review        BOOLEAN;
+    redacted           BOOLEAN;
+    current_stage      DOCUMENT_STAGE;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM workspace_documents d
+        WHERE d.id = p_document_id
+          AND d.kind = 'original'
+          AND d.deleted_at IS NULL
+    ) THEN
+        DELETE FROM workspace_document_states WHERE document_id = p_document_id;
+        RETURN;
+    END IF;
+
+    SELECT t.id, t.status
+    INTO latest_id, latest_status
+    FROM workspace_detections t
+    WHERE t.input_document_id = p_document_id
+      AND t.deleted_at IS NULL
+    ORDER BY t.started_at DESC, t.id DESC
+    LIMIT 1;
+
+    -- A review reaches its quorum at the last approval of its output.
+    SELECT r.id, r.detection_id, quorum.at
+    INTO approved_id, approved_detection, approved_time
+    FROM workspace_reviews v
+    JOIN workspace_redactions r ON r.id = v.redaction_id AND r.deleted_at IS NULL
+    CROSS JOIN LATERAL (
+        SELECT max(a.approved_at) AS at
+        FROM workspace_review_approvals a
+        WHERE a.review_id = v.id
+          AND a.redaction_id = v.redaction_id
+    ) quorum
+    WHERE v.document_id = p_document_id
+      AND v.deleted_at IS NULL
+      AND v.review_status = 'approved'
+    ORDER BY quorum.at DESC NULLS LAST, v.id DESC
+    LIMIT 1;
+
+    open_review := EXISTS (
+        SELECT 1
+        FROM workspace_reviews v
+        WHERE v.document_id = p_document_id
+          AND v.deleted_at IS NULL
+          AND v.review_status IN ('in_review', 'changes_requested', 'partially_approved')
+    );
+
+    redacted := EXISTS (
+        SELECT 1
+        FROM workspace_redactions r
+        JOIN workspace_detections t ON t.id = r.detection_id
+        WHERE t.input_document_id = p_document_id
+          AND t.deleted_at IS NULL
+          AND r.deleted_at IS NULL
+    );
+
+    current_stage := CASE
+        WHEN latest_id IS NULL THEN 'uploaded'
+        WHEN latest_status = 'failed' THEN 'failed'
+        WHEN latest_status <> 'complete' THEN 'detecting'
+        WHEN open_review THEN 'in_review'
+        WHEN approved_detection = latest_id THEN 'approved'
+        WHEN EXISTS (
+            SELECT 1
+            FROM workspace_redactions r
+            WHERE r.detection_id = latest_id
+              AND r.deleted_at IS NULL
+        ) THEN 'redacted'
+        ELSE 'detected'
+    END;
+
+    INSERT INTO workspace_document_states AS s (
+        document_id, stage, latest_detection_id, has_redaction, has_open_review,
+        approved_redaction_id, approved_at
+    )
+    VALUES (
+        p_document_id, current_stage, latest_id, redacted, open_review,
+        approved_id, approved_time
+    )
+    ON CONFLICT (document_id) DO UPDATE SET
+        stage = EXCLUDED.stage,
+        latest_detection_id = EXCLUDED.latest_detection_id,
+        has_redaction = EXCLUDED.has_redaction,
+        has_open_review = EXCLUDED.has_open_review,
+        approved_redaction_id = EXCLUDED.approved_redaction_id,
+        approved_at = EXCLUDED.approved_at
+    WHERE (s.stage, s.latest_detection_id, s.has_redaction, s.has_open_review,
+           s.approved_redaction_id, s.approved_at)
+        IS DISTINCT FROM
+          (EXCLUDED.stage, EXCLUDED.latest_detection_id, EXCLUDED.has_redaction,
+           EXCLUDED.has_open_review, EXCLUDED.approved_redaction_id, EXCLUDED.approved_at);
+END;
+$$;
+
+COMMENT ON FUNCTION refresh_workspace_document_state(UUID) IS 'Stores what a document''s detections, redactions, and reviews add up to, or removes it when the document is not a live original.';
+
+-- Each trigger refreshes the state of the document a write touches. Deletes
+-- are included: an account's deletion cascades to its detections, redactions,
+-- reviews, and approvals on other accounts' documents.
+CREATE FUNCTION trigger_workspace_document_state()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM refresh_workspace_document_state(NEW.id);
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION trigger_workspace_detection_document_state()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        PERFORM refresh_workspace_document_state(OLD.input_document_id);
+    ELSE
+        PERFORM refresh_workspace_document_state(NEW.input_document_id);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- A redaction deleted along with its detection finds no detection here; the
+-- detection's own trigger refreshes its document.
+CREATE FUNCTION trigger_workspace_redaction_document_state()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_detection_id UUID;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        v_detection_id := OLD.detection_id;
+    ELSE
+        v_detection_id := NEW.detection_id;
+    END IF;
+    PERFORM refresh_workspace_document_state(t.input_document_id)
+    FROM workspace_detections t
+    WHERE t.id = v_detection_id;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION trigger_workspace_review_document_state()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        PERFORM refresh_workspace_document_state(OLD.document_id);
+    ELSE
+        PERFORM refresh_workspace_document_state(NEW.document_id);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- An approval deleted along with its review finds no review here; the
+-- review's own trigger refreshes its document.
+CREATE FUNCTION trigger_workspace_review_approval_document_state()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_review_id UUID;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        v_review_id := OLD.review_id;
+    ELSE
+        v_review_id := NEW.review_id;
+    END IF;
+    PERFORM refresh_workspace_document_state(v.document_id)
+    FROM workspace_reviews v
+    WHERE v.id = v_review_id;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER workspace_documents_state
+    AFTER INSERT OR UPDATE OF kind, deleted_at ON workspace_documents
+    FOR EACH ROW EXECUTE FUNCTION trigger_workspace_document_state();
+CREATE TRIGGER workspace_detections_document_state
+    AFTER INSERT OR UPDATE OF status, deleted_at OR DELETE ON workspace_detections
+    FOR EACH ROW EXECUTE FUNCTION trigger_workspace_detection_document_state();
+CREATE TRIGGER workspace_redactions_document_state
+    AFTER INSERT OR UPDATE OF deleted_at OR DELETE ON workspace_redactions
+    FOR EACH ROW EXECUTE FUNCTION trigger_workspace_redaction_document_state();
+CREATE TRIGGER workspace_reviews_document_state
+    AFTER INSERT OR UPDATE OF review_status, redaction_id, deleted_at OR DELETE ON workspace_reviews
+    FOR EACH ROW EXECUTE FUNCTION trigger_workspace_review_document_state();
+CREATE TRIGGER workspace_review_approvals_document_state
+    AFTER INSERT OR UPDATE OR DELETE ON workspace_review_approvals
+    FOR EACH ROW EXECUTE FUNCTION trigger_workspace_review_approval_document_state();
+
+-- Documents that existed before these triggers get their state now.
+SELECT refresh_workspace_document_state(id) FROM workspace_documents;
+
 -- Review lifecycle events feed the event sinks; each value is added by this
 -- migration (the one that introduces reviews). ALTER TYPE only adds labels here
 -- (no rows use them yet), so it stays transactional.

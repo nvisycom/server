@@ -15,14 +15,15 @@ use nvisy_postgres::model::{
     UpdateWorkspaceDocument as UpdateDocumentModel, WorkspaceDocument as DocumentModel,
 };
 use nvisy_postgres::query::{
-    DocumentWithBlob, WorkspaceBlobRepository, WorkspaceDocumentRepository,
+    DocumentWithBlob, ListedDocument, WorkspaceBlobRepository, WorkspaceDocumentRepository,
 };
 use nvisy_postgres::types::{CursorPage, CursorPagination, TimeCursor, WithAccountRef};
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
 use crate::domain::input::ListDocumentsInput;
-use crate::domain::output::BulkDeleteOutcome;
+use crate::domain::output::{BulkDeleteOutcome, WithPolicies};
+use crate::domain::workspace_detections::with_policies;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
 use crate::service::{DocumentStager, EngineService, StagedDocument, event};
@@ -138,8 +139,8 @@ impl WorkspaceDocumentService {
     }
 
     /// Lists a workspace's documents with cursor pagination, each with its backing
-    /// blob and creator, resolving the query's format and modality facets against
-    /// the engine's codec registry.
+    /// blob, creator, state, and latest detection with its policies, resolving the query's format and modality facets against the engine's
+    /// codec registry.
     ///
     /// # Errors
     ///
@@ -151,7 +152,7 @@ impl WorkspaceDocumentService {
         workspace_id: Uuid,
         pagination: CursorPagination<TimeCursor>,
         query: ListDocumentsInput,
-    ) -> Result<CursorPage<WithAccountRef<DocumentWithBlob>>> {
+    ) -> Result<CursorPage<WithPolicies<WithAccountRef<ListedDocument>>>> {
         let filter = query.to_filter(&self.engine).map_err(|err| {
             ErrorKind::BadRequest
                 .with_message("Unknown document format filter")
@@ -159,9 +160,16 @@ impl WorkspaceDocumentService {
         })?;
 
         let mut conn = self.postgres.get_connection().await?;
-        Ok(conn
+        let page = conn
             .cursor_list_workspace_documents(workspace_id, pagination, filter)
-            .await?)
+            .await?;
+        with_policies(&mut conn, page, |row| {
+            row.item
+                .latest_detection
+                .as_ref()
+                .map(|detection| detection.id)
+        })
+        .await
     }
 
     /// Finds a document by id within a workspace, with its backing blob and

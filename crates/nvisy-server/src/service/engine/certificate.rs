@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
-use elide_runtime::certificate::{HistoryEvent, Letterhead};
+use elide_runtime::certificate::Letterhead;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
@@ -110,12 +110,11 @@ pub(super) struct CertificateIssuer {
 
 impl CertificateIssuer {
     /// The letterhead of the certificate `reference`: the issuer, the
-    /// reference, its verification link, `history`, and the name each
-    /// account in `names` prints as.
+    /// reference, its verification link, and the name each account in
+    /// `names` prints as.
     pub(super) fn letterhead(
         &self,
         reference: CertificateReference,
-        history: Vec<HistoryEvent>,
         names: HashMap<Uuid, String>,
     ) -> Letterhead {
         let reference = reference.to_string();
@@ -127,7 +126,6 @@ impl CertificateIssuer {
             letterhead = letterhead.with_verify_url(template.replace("{reference}", &reference));
         }
         letterhead.reference = Some(reference);
-        letterhead.history = history;
         letterhead
     }
 }
@@ -169,11 +167,7 @@ mod tests {
             issuer: "nvisy.com".to_owned(),
             verify_url: Some("https://app.nvisy.com/verify/{reference}".to_owned()),
         };
-        let letterhead = issuer.letterhead(
-            CertificateReference::new(48_210_375),
-            Vec::new(),
-            HashMap::new(),
-        );
+        let letterhead = issuer.letterhead(CertificateReference::new(48_210_375), HashMap::new());
         assert_eq!(
             letterhead.verify_url.as_deref(),
             Some("https://app.nvisy.com/verify/CERT-48210375")
@@ -187,11 +181,7 @@ mod tests {
             issuer: "nvisy.com".to_owned(),
             verify_url: None,
         };
-        let letterhead = issuer.letterhead(
-            CertificateReference::new(48_210_375),
-            Vec::new(),
-            HashMap::new(),
-        );
+        let letterhead = issuer.letterhead(CertificateReference::new(48_210_375), HashMap::new());
         assert!(letterhead.verify_url.is_none());
     }
 }

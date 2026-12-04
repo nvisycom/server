@@ -1,6 +1,6 @@
 //! Filtering options for document queries.
 
-use crate::types::DocumentKind;
+use crate::types::{DocumentKind, DocumentStage};
 
 /// Filter options for documents.
 ///
@@ -13,8 +13,12 @@ use crate::types::DocumentKind;
 /// taxonomy, which lives in the engine's codec registry.
 #[derive(Debug, Default, Clone)]
 pub struct DocumentFilter {
-    /// Document role to include; absent includes both originals and redacted files.
-    pub kind: Option<DocumentKind>,
+    /// Document roles to include. `None` includes every role.
+    pub kinds: Option<Vec<DocumentKind>>,
+    /// Workflow stages to include. `None` imposes no constraint; `Some(set)`
+    /// matches only originals at one of these stages, so never a redacted
+    /// document, which has none.
+    pub stages: Option<Vec<DocumentStage>>,
     /// Search by document name (case-insensitive, partial match). An empty string
     /// is resolved to `None` by the caller, so a set value is always a real
     /// search.

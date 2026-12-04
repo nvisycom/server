@@ -69,6 +69,17 @@ CREATE TABLE workspace_detections (
     -- other (a stale PATCH is rejected as a conflict).
     edit_set_rev    INTEGER                 NOT NULL DEFAULT 0,
 
+    -- How many findings stand: entities the analysis found that neither it nor
+    -- a reviewer dropped. The base count is the analysis's own, set when it
+    -- commits; the count is with the reviewer edits applied, rewritten with
+    -- them, and the base count again once they are cleared. Null until the
+    -- analysis commits.
+    base_finding_count INTEGER              DEFAULT NULL,
+    finding_count   INTEGER                 DEFAULT NULL,
+    CONSTRAINT workspace_detections_base_finding_count_min CHECK (base_finding_count >= 0),
+    CONSTRAINT workspace_detections_finding_count_min CHECK (finding_count >= 0),
+    CONSTRAINT workspace_detections_finding_counts_pair CHECK ((base_finding_count IS NULL) = (finding_count IS NULL)),
+
     -- Detection lease: when a worker last claimed this detection. A redelivered
     -- job whose claim is still fresh is skipped (no double-analyze); a stale claim
     -- (a worker that died mid-analysis) can be re-claimed. Null until claimed.

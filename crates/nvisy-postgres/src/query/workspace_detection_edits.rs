@@ -11,12 +11,18 @@ use std::future::Future;
 
 use diesel::dsl::now;
 use diesel::prelude::*;
+use diesel::sql_types::{Integer, Nullable};
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use uuid::Uuid;
 
 use crate::model::{NewDetectionDecision, WorkspaceDetection, WorkspaceDetectionEdit};
 use crate::types::{AccountRefRow, Json, WithAccountRef};
 use crate::{PgConnection, Result, schema};
+
+diesel::define_sql_function! {
+    /// `COALESCE(value, fallback)` for nullable integers.
+    fn coalesce(value: Nullable<Integer>, fallback: Nullable<Integer>) -> Nullable<Integer>;
+}
 
 /// The outcome of a guarded write of a detection's edits.
 #[derive(Debug, Clone)]
@@ -40,7 +46,9 @@ pub trait DetectionEditRepository {
     /// A decision whose key and content are unchanged keeps its author and
     /// timestamps. A new or changed one is attributed to `account_id`. A stored
     /// decision whose key is absent from `decisions` is deleted. Keys in
-    /// `decisions` must be distinct.
+    /// `decisions` must be distinct. The detection's finding count becomes
+    /// `finding_count`, the count standing with `decisions` applied, or its base
+    /// count when that is `None`.
     ///
     /// Returns [`EditWriteOutcome::Updated`] with the detection, [`Stale`] when the
     /// detection exists but its revision has moved on, or [`Absent`] when no live
@@ -55,6 +63,7 @@ pub trait DetectionEditRepository {
         account_id: Uuid,
         expected_rev: i32,
         decisions: Vec<NewDetectionDecision>,
+        finding_count: Option<i32>,
     ) -> impl Future<Output = Result<EditWriteOutcome>> + Send;
 
     /// Lists a detection's decisions with their authors, oldest-set first.
@@ -72,6 +81,7 @@ impl DetectionEditRepository for PgConnection {
         account_id: Uuid,
         expected_rev: i32,
         decisions: Vec<NewDetectionDecision>,
+        finding_count: Option<i32>,
     ) -> Result<EditWriteOutcome> {
         use schema::workspace_detection_edits::{self as edits, dsl as edit};
         use schema::workspace_detections::{self, dsl};
@@ -80,6 +90,8 @@ impl DetectionEditRepository for PgConnection {
             // Bump the revision only while it still matches, so the next writer's
             // stale guard trips. The bump also locks the detection row, so the
             // decision rewrite below cannot interleave with a concurrent writer.
+            // The finding count is rewritten with the decisions, or restored to
+            // the base analysis's when they are cleared.
             let updated: Option<WorkspaceDetection> = diesel::update(
                 workspace_detections::table
                     .filter(dsl::id.eq(detection_id))
@@ -87,7 +99,13 @@ impl DetectionEditRepository for PgConnection {
                     .filter(dsl::deleted_at.is_null())
                     .filter(dsl::edit_set_rev.eq(expected_rev)),
             )
-            .set(dsl::edit_set_rev.eq(dsl::edit_set_rev + 1))
+            .set((
+                dsl::edit_set_rev.eq(dsl::edit_set_rev + 1),
+                dsl::finding_count.eq(coalesce(
+                    finding_count.into_sql::<Nullable<Integer>>(),
+                    dsl::base_finding_count,
+                )),
+            ))
             .returning(WorkspaceDetection::as_returning())
             .get_result(conn)
             .await
@@ -190,6 +208,24 @@ impl DetectionEditRepository for PgConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Marks the detection's analysis as committed with `findings` standing, as
+    /// the detection worker does: edits apply only to an analysis.
+    async fn analyzed(
+        conn: &mut PgConnection,
+        detection_id: Uuid,
+        findings: i32,
+    ) -> anyhow::Result<()> {
+        use crate::schema::workspace_detections::{self, dsl};
+        diesel::update(workspace_detections::table.filter(dsl::id.eq(detection_id)))
+            .set((
+                dsl::base_finding_count.eq(Some(findings)),
+                dsl::finding_count.eq(Some(findings)),
+            ))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
     use crate::PgConn;
     use crate::model::{NewAccount, NewWorkspaceDetection};
     use crate::query::{AccountRepository, WorkspaceDetectionRepository};
@@ -228,6 +264,7 @@ mod tests {
                 seeded.document_id,
             ))
             .await?;
+        analyzed(&mut conn, detection.id, 3).await?;
 
         // Alice sets two decisions.
         let outcome = conn
@@ -240,12 +277,14 @@ mod tests {
                     decision("a", serde_json::json!({ "v": 1 })),
                     decision("b", serde_json::json!({ "v": 1 })),
                 ],
+                Some(1),
             )
             .await?;
         let EditWriteOutcome::Updated(updated) = outcome else {
             panic!("the first write lands");
         };
         assert_eq!(updated.edit_set_rev, 1);
+        assert_eq!(updated.finding_count, Some(1));
 
         // Bob keeps `a`, changes `b`, and adds `c`.
         conn.replace_detection_edits(
@@ -258,6 +297,7 @@ mod tests {
                 decision("b", serde_json::json!({ "v": 2 })),
                 decision("c", serde_json::json!({ "v": 1 })),
             ],
+            Some(2),
         )
         .await?;
         assert_eq!(
@@ -279,6 +319,7 @@ mod tests {
                 decision("a", serde_json::json!({ "v": 1 })),
                 decision("b", serde_json::json!({ "v": 2 })),
             ],
+            Some(1),
         )
         .await?;
         assert_eq!(
@@ -286,9 +327,14 @@ mod tests {
             vec![("a".to_owned(), alice), ("b".to_owned(), bob),]
         );
 
-        // An empty write clears them.
-        conn.replace_detection_edits(seeded.workspace_id, detection.id, bob, 3, Vec::new())
+        // An empty write clears them, and restores the base count.
+        let cleared = conn
+            .replace_detection_edits(seeded.workspace_id, detection.id, bob, 3, Vec::new(), None)
             .await?;
+        let EditWriteOutcome::Updated(cleared) = cleared else {
+            panic!("the clear lands");
+        };
+        assert_eq!(cleared.finding_count, Some(3));
         assert_eq!(authors(&mut conn, detection.id).await?, Vec::new());
         Ok(())
     }
@@ -306,6 +352,7 @@ mod tests {
             ))
             .await?;
         assert_eq!(detection.edit_set_rev, 0, "a new detection starts at rev 0");
+        analyzed(&mut conn, detection.id, 1).await?;
         let write = || vec![decision("a", serde_json::json!({ "v": 1 }))];
 
         conn.replace_detection_edits(
@@ -314,6 +361,7 @@ mod tests {
             seeded.account_id,
             0,
             write(),
+            Some(1),
         )
         .await?;
 
@@ -325,6 +373,7 @@ mod tests {
                 seeded.account_id,
                 0,
                 Vec::new(),
+                None,
             )
             .await?;
         assert!(matches!(stale, EditWriteOutcome::Stale));
@@ -338,6 +387,7 @@ mod tests {
                 seeded.account_id,
                 0,
                 write(),
+                Some(1),
             )
             .await?;
         assert!(matches!(absent, EditWriteOutcome::Absent));

@@ -2,7 +2,6 @@
 
 use elide_runtime::RegisteredComponent;
 use nvisy_core::net::EndpointPolicy;
-use nvisy_file_service::FileService;
 use nvisy_file_service::provider::FileServiceProvider;
 use nvisy_postgres::types::IdentityProvider;
 use schemars::JsonSchema;
@@ -18,41 +17,6 @@ pub struct RecognizerCatalog {
     pub ner: Vec<RegisteredComponent>,
     /// LLM recognizers.
     pub llm: Vec<RegisteredComponent>,
-}
-
-/// Per-provider availability for the OAuth file services. Each field is `true`
-/// only when that provider's OAuth app is configured on the server.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-// reason: one serialized availability flag per provider; a struct-per-bool would
-// not read better and would change the wire shape.
-#[allow(clippy::struct_excessive_bools)]
-pub struct FileProviders {
-    /// Whether Google Drive can be connected.
-    pub google_drive: bool,
-    /// Whether Dropbox can be connected.
-    pub dropbox: bool,
-    /// Whether `OneDrive` can be connected.
-    pub one_drive: bool,
-    /// Whether Box can be connected. (`box` is a Rust keyword, hence the field
-    /// name; the wire name is `box`.)
-    #[serde(rename = "box")]
-    pub box_provider: bool,
-}
-
-impl FileProviders {
-    /// Builds the availability report from the deployment's file service.
-    pub(crate) fn from_service(file_service: &FileService) -> Self {
-        // Matched exhaustively so adding a `FileServiceProvider` variant fails to compile
-        // until it is represented here.
-        let is = |provider| file_service.is_configured(provider);
-        Self {
-            google_drive: is(FileServiceProvider::GoogleDrive),
-            dropbox: is(FileServiceProvider::Dropbox),
-            one_drive: is(FileServiceProvider::OneDrive),
-            box_provider: is(FileServiceProvider::Box),
-        }
-    }
 }
 
 /// What inference providers this deployment can connect to.
@@ -96,8 +60,10 @@ impl InferenceCapabilities {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorCapabilities {
-    /// Availability of each OAuth file-service provider.
-    pub file_services: FileProviders,
+    /// The OAuth file-service providers whose app the host configured, the
+    /// only ones a client can connect: each is a `provider` the connect request
+    /// takes.
+    pub file_services: Vec<FileServiceProvider>,
     /// Whether object-store connections can be created. Currently always `true` —
     /// they carry their own credentials, so nothing gates them server-side — but
     /// clients should read the field rather than assume it.

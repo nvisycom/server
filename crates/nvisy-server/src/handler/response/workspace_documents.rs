@@ -2,12 +2,14 @@
 
 use jiff::Timestamp;
 use nvisy_postgres::model::{Blob, WorkspaceDocument as DocumentModel};
-use nvisy_postgres::types::DocumentKind;
+use nvisy_postgres::query::ListedDocument;
+use nvisy_postgres::types::{DetectionId, DocumentKind, DocumentStage, WithAccountRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{AccountRef, Page, WorkspaceRef};
+use super::{AccountRef, Page, WorkspaceDetectionPolicy, WorkspaceRef};
+use crate::domain::output::WithPolicies;
 
 /// Represents a document in responses.
 #[must_use]
@@ -113,8 +115,81 @@ pub struct WorkspaceDeletedDocuments {
 /// Response for document uploads (simple list without pagination).
 pub type WorkspaceDocuments = Vec<WorkspaceDocument>;
 
+/// A document in a list, with where it stands in its workflow.
+#[must_use]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDocumentSummary {
+    /// The document.
+    #[serde(flatten)]
+    pub document: WorkspaceDocument,
+    /// Where an original stands in its workflow, the first that holds:
+    /// `failed` or `detecting` while its latest detection failed or has not
+    /// finished, `in_review` while a review of it awaits a decision,
+    /// `approved` once its latest approved review approved a redaction of its
+    /// latest detection, `redacted` once its latest detection has a redaction,
+    /// `detected` once that detection finished, and `uploaded` with no
+    /// detection. A redacted document has none, and omits it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<DocumentStage>,
+    /// Whether any of its detections has a redaction.
+    pub has_redaction: bool,
+    /// Its latest detection, which its stage follows; omitted with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_detection: Option<WorkspaceDocumentDetection>,
+}
+
+/// A document's latest detection, as its list entry shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDocumentDetection {
+    /// The detection's id.
+    pub id: DetectionId,
+    /// When its analysis finished; absent until it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<Timestamp>,
+    /// How many findings stand with its reviewer edits applied: entities the
+    /// analysis found that neither it nor a reviewer dropped. Absent until the
+    /// analysis finishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding_count: Option<i32>,
+    /// The policies its analysis ran under, at the versions it ran: none until
+    /// it finishes.
+    pub policies: Vec<WorkspaceDetectionPolicy>,
+}
+
+impl WorkspaceDocumentSummary {
+    /// Builds the list entry from the document's list row, in `workspace`.
+    pub fn from_listed(
+        listed: WithPolicies<WithAccountRef<ListedDocument>>,
+        workspace: WorkspaceRef,
+    ) -> Self {
+        let WithPolicies {
+            item: row,
+            policies,
+        } = listed;
+        let ListedDocument {
+            document,
+            blob,
+            state,
+            latest_detection,
+        } = row.item;
+        Self {
+            document: WorkspaceDocument::from_model(document, &blob, workspace, row.account.into()),
+            stage: state.as_ref().map(|state| state.stage),
+            has_redaction: state.is_some_and(|state| state.has_redaction),
+            latest_detection: latest_detection.map(|detection| WorkspaceDocumentDetection {
+                id: detection.id.into(),
+                completed_at: detection.completed_at.map(Into::into),
+                finding_count: detection.finding_count,
+                policies: policies.into_iter().map(Into::into).collect(),
+            }),
+        }
+    }
+}
+
 /// Paginated response for document listing.
-pub type WorkspaceDocumentsPage = Page<WorkspaceDocument>;
+pub type WorkspaceDocumentsPage = Page<WorkspaceDocumentSummary>;
 
 #[cfg(test)]
 mod tests {

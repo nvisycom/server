@@ -3,8 +3,9 @@
 use std::io::Cursor;
 
 use bytes::Bytes;
+use elide_runtime::Audit;
+use elide_runtime::certificate::DocumentCertificate;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
-use elide_runtime::{Audit, Certificate};
 use nvisy_postgres::model::{NewBlob, WorkspaceDocument};
 use nvisy_postgres::types::{Retention, RetentionOverride, RetentionScope, RetentionSettings};
 use nvisy_s3::{AuditKey, DocumentKey, IntermediateKey, ObjectKey};
@@ -124,7 +125,7 @@ impl ArtifactWriter {
         .await
     }
 
-    /// Encrypts a redaction's [`Certificate`], writes it to the audit bucket,
+    /// Encrypts a redaction's [`DocumentCertificate`], writes it to the audit bucket,
     /// and builds the [`StagedBlob`] that will hold it, under the audit-logs
     /// retention scope it shares with the review audit it vouches for.
     ///
@@ -143,7 +144,7 @@ impl ArtifactWriter {
         workspace_id: Uuid,
         retention_override: Option<&RetentionOverride>,
         workspace_settings: &RetentionSettings,
-        certificate: &Certificate,
+        certificate: &DocumentCertificate,
     ) -> Result<StagedBlob> {
         self.stage_audit_log(
             workspace_id,

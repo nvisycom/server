@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use elide_runtime::Certificate;
+use elide_runtime::certificate::{
+    CertificateActivity, CertificateApproval, CertificateStatus, DocumentCertificate,
+};
 use elide_runtime::elide::report::AppliedReport;
 use jiff::Timestamp;
 use nvisy_postgres::model::WorkspaceRedaction as RedactionModel;
@@ -12,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{AccountRef, Page, WorkspaceRef};
-use crate::domain::output::{CertificateProof, RedactionCertificate, ReviewAudit};
+use crate::domain::output::{
+    CertificateAction, CertificateProof, RedactionCertificate, ReviewAudit,
+};
 use crate::service::CertificateReference;
 
 /// Response type for a redaction.
@@ -101,14 +105,29 @@ pub struct WorkspaceRedactionCertificate {
     /// The certificate's public reference, printed on its PDF, by which anyone
     /// holding it can verify it.
     pub reference: CertificateReference,
-    /// What the redaction withheld and why, without the withheld values: the
-    /// files it read and wrote by digest, the policies it ran under, and each
-    /// reviewer decision behind it. `redacted_by` and each decision's `by` are
-    /// account ids.
-    pub certificate: Certificate,
-    /// The accounts the certificate names, resolved so a client can show who
-    /// redacted and who decided without a lookup: who redacted, then each
-    /// reviewer. An account since deleted still resolves.
+    /// Who issued it, as its PDF prints it.
+    pub issuer: String,
+    /// Where it stands now, as its PDF and its verification show it.
+    pub status: CertificateStatus,
+    /// Where its redaction stands in its document's reviews, which `status`
+    /// follows: it tells an approved release from one nothing was left to
+    /// check, both `complete`.
+    pub approval: CertificateApproval,
+    /// What the redaction withheld and why: the files it read and wrote by
+    /// digest, the policies it ran under, and each reviewer decision behind
+    /// it. `redacted_by` and each decision's `by` are account ids.
+    /// `document.name` and each decision's `reason` are carried as written,
+    /// so can hold a withheld value.
+    pub certificate: DocumentCertificate,
+    /// Everything that happened to the file, oldest first, as the PDF's
+    /// activity prints it: its upload, the detection, each reviewer's
+    /// decisions, the redaction, and each approval of it by a review that
+    /// reached its quorum with it. A document or
+    /// detection since deleted leaves its entry out.
+    pub activity: Vec<CertificateActivity<CertificateAction>>,
+    /// The accounts the activity names, resolved so a client can show who did
+    /// each without a lookup, in the order the activity first names them. An
+    /// account since deleted still resolves.
     pub accounts: Vec<AccountRef>,
 }
 
@@ -118,7 +137,11 @@ impl WorkspaceRedactionCertificate {
     pub fn from_output(certificate: RedactionCertificate) -> Self {
         Self {
             reference: certificate.reference,
+            issuer: certificate.issuer,
+            status: certificate.status,
+            approval: certificate.approval,
             certificate: certificate.certificate,
+            activity: certificate.activity,
             accounts: certificate
                 .accounts
                 .into_iter()
@@ -131,9 +154,9 @@ impl WorkspaceRedactionCertificate {
 /// Response type for verifying a certificate by its reference.
 ///
 /// What anyone holding a certificate can check without an account: that it was
-/// issued, when and by whom, for which redacted file, and how much it withheld.
-/// It names no account, reason, policy, or document, and gives no digest of the
-/// original.
+/// issued, when and by whom, where it stands now, for which redacted file, and
+/// how much it withheld. It names no account, reason, policy, or document, and
+/// gives no digest of the original.
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateVerification {
@@ -143,6 +166,12 @@ pub struct CertificateVerification {
     pub issuer: String,
     /// When it was issued.
     pub issued_at: Timestamp,
+    /// Where it stands now, as its PDF shows it.
+    pub status: CertificateStatus,
+    /// Where its redaction stands in its document's reviews, which `status`
+    /// follows: it tells an approved release from one nothing was left to
+    /// check, both `complete`. It names no reviewer.
+    pub approval: CertificateApproval,
     /// The SHA-256 of the redacted file, as 64 lowercase hex digits: what
     /// `sha256sum` prints for the file handed over.
     pub output_sha256: String,
@@ -160,6 +189,8 @@ impl CertificateVerification {
             reference: proof.reference,
             issuer: proof.issuer,
             issued_at: proof.issued_at,
+            status: proof.status,
+            approval: proof.approval,
             output_sha256: proof.output_sha256,
             withheld: proof.withheld,
             disclosed: proof.disclosed,

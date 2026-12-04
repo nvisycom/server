@@ -31,12 +31,13 @@ pub enum RasterPolicy {
     Never,
 }
 
-/// A workspace's review approval policy: who may approve and how many approvals a
-/// review needs before it is signed off.
+/// A workspace's review approval policy: who may approve, how many approvals a
+/// review needs before it is signed off, whether a redaction needs one, and
+/// whether its file waits for one.
 ///
 /// The defaults reproduce the minimal behaviour — a single approver, the author
-/// allowed — so a workspace that configures nothing behaves as if reviews are a
-/// plain single sign-off.
+/// allowed, reviews optional, downloads ungated — so a workspace that configures
+/// nothing behaves as if reviews are a plain single sign-off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize)]
@@ -49,6 +50,13 @@ pub struct ReviewSettings {
     /// `1` is a single sign-off; `2` or more is a multi-party rule, which makes the
     /// `partially_approved` state reachable. Clamped to at least 1 when read.
     pub min_approvals: u32,
+    /// Whether every redaction needs an approved review before it is final: one
+    /// no review has approved yet reads as needing review, even with no review
+    /// open.
+    pub required: bool,
+    /// Whether a redacted file can be downloaded only once a review has
+    /// approved its redaction, and not once another redaction replaced it.
+    pub gate_downloads: bool,
 }
 
 impl Default for ReviewSettings {
@@ -56,6 +64,8 @@ impl Default for ReviewSettings {
         Self {
             author_can_approve: true,
             min_approvals: 1,
+            required: false,
+            gate_downloads: false,
         }
     }
 }

@@ -244,8 +244,6 @@ fn collapse_in_object(map: &mut serde_json::Map<String, Value>) {
 ///
 /// This function configures the `OpenAPI` documentation with API info and
 /// organized tags for different API sections.
-// reason: long but cohesive; splitting adds no clarity.
-#[allow(clippy::too_many_lines)]
 fn api_docs(api: TransformOpenApi) -> TransformOpenApi {
     api.title("Nvisy API")
         .summary("Document detection and redaction platform")

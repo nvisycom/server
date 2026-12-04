@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use nvisy_postgres::types::{DocumentFilter, DocumentKind};
+use nvisy_postgres::types::{DocumentFilter, DocumentKind, DocumentStage};
 
 use crate::service::{EngineService, UnknownFormatToken};
 
@@ -12,8 +12,10 @@ use crate::service::{EngineService, UnknownFormatToken};
 /// against the engine's codec registry at query time.
 #[derive(Default)]
 pub struct ListDocumentsInput {
-    /// Document role to include.
-    pub kind: Option<DocumentKind>,
+    /// Document roles to include; `None` includes every role.
+    pub kinds: Option<Vec<DocumentKind>>,
+    /// Workflow stages to include; `None` imposes no constraint.
+    pub stages: Option<Vec<DocumentStage>>,
     /// Search term over document names; an empty term imposes no constraint.
     pub search: Option<String>,
     /// File-extension filter tokens (each expands to its format's full set).
@@ -51,7 +53,8 @@ impl ListDocumentsInput {
             .filter(|s| !s.is_empty());
 
         Ok(DocumentFilter {
-            kind: self.kind,
+            kinds: self.kinds,
+            stages: self.stages,
             search,
             extensions: intersect_facets(formats, modality),
             hash: self.hash,

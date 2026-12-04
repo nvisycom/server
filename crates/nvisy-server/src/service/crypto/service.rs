@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncRead;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::{
     CryptoResult, EncryptionKey, decrypt, decrypt_json, decrypt_reader, encrypt, encrypt_json,
@@ -212,10 +213,11 @@ impl CryptoConfig {
         }
 
         tracing::debug!(target: TRACING_TARGET, path = %path.display(), "Loading master encryption key");
-        let bytes = tokio::fs::read(path).await.map_err(|e| {
+        // The file's bytes are the master key: wiped once it is read from them.
+        let bytes = Zeroizing::new(tokio::fs::read(path).await.map_err(|e| {
             tracing::error!(target: TRACING_TARGET, path = %path.display(), error = %e, "Failed to read encryption key file");
             Error::file_system("Failed to read encryption key file").with_source(e)
-        })?;
+        })?);
 
         let service = CryptoService::from_key_bytes(&bytes)?;
         tracing::info!(target: TRACING_TARGET, "Master encryption key loaded");

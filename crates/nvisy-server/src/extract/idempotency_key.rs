@@ -4,6 +4,8 @@
 //! client can safely retry a mutating request: a repeat with the same key
 //! returns the original outcome instead of performing the action again.
 
+use std::future::{Future, ready};
+
 use aide::OperationInput;
 use aide::generate::GenContext;
 use aide::openapi::{
@@ -12,12 +14,12 @@ use aide::openapi::{
 };
 use aide::operation::add_parameters;
 use axum::extract::FromRequestParts;
-use axum::http::HeaderName;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderName};
 use indexmap::IndexMap;
 use schemars::json_schema;
 
-use crate::response::{Error, ErrorKind, error_responses};
+use crate::response::{Error, ErrorKind, Result, error_responses};
 
 /// The idempotency header name, lowercased to match `HeaderMap` lookup.
 const IDEMPOTENCY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
@@ -40,12 +42,19 @@ where
 {
     type Rejection = Error;
 
-    // reason: `FromRequestParts::from_request_parts` is an `async fn` in the trait; this
-    // extractor reads a header with no await, but the sibling extractors all keep the
-    // `async fn` form, so match them rather than diverge to a bare `impl Future`.
-    #[allow(clippy::unused_async_trait_impl)]
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let Some(value) = parts.headers.get(&IDEMPOTENCY_HEADER) else {
+    /// Reads the header with no await, so the future is already resolved.
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        ready(Self::from_headers(&parts.headers))
+    }
+}
+
+impl IdempotencyKey {
+    /// Reads the key from `headers`: absent, or a valid key.
+    fn from_headers(headers: &HeaderMap) -> Result<Self> {
+        let Some(value) = headers.get(&IDEMPOTENCY_HEADER) else {
             return Ok(Self(None));
         };
         let key = value.to_str().map_err(|_| {

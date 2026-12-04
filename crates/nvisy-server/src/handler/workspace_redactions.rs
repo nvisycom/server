@@ -162,10 +162,23 @@ fn get_redaction_certificate_docs(op: TransformOperation) -> TransformOperation 
     op.summary("Get redaction certificate")
         .description(
             "Returns the certificate the redaction was issued with: what it withheld and what it \
-             left visible, and why, without the withheld values; the files it read and wrote by \
-             digest; the policies it ran under; and each reviewer decision behind it. Its \
-             `redaction.digest` matches the redaction's review audit. `redacted_by` and each \
-             decision's `by` are account ids, and `accounts` resolves every one of them.",
+             left visible, and why; the files it read and wrote by digest; the policies it ran \
+             under; and each reviewer decision behind it. Its `redaction.digest` matches the \
+             redaction's review audit. `status` is where it stands now, as its PDF and its \
+             verification show it: `superseded` once a review approved another redaction of the \
+             document after this one was made, `complete` once a review approved this one, \
+             `needs_review` while a review of the document is open or the workspace requires one, \
+             and otherwise `needs_review` only if a finding was left visible because no rule \
+             matched it. `approval` is the review state `status` follows (`approved`, `pending`, \
+             `untracked`, or `superseded`), which tells an approved release from one nothing was \
+             left to check. `activity` is everything that happened to the file, as the PDF prints \
+             it: the upload and the detection, which the certificate does not record, each \
+             reviewer's decisions, the redaction, and each approval of it by a review that reached \
+             its quorum with it. `redacted_by`, each \
+             decision's `by`, and each activity's `by` are account ids, which `accounts` \
+             resolves. Text callers wrote, such as \
+             `document.name` and each decision's `reason`, is carried as written and can hold a \
+             withheld value: check it before handing the certificate over.",
         )
         .response::<200, Json<WorkspaceRedactionCertificate>>()
 }
@@ -200,9 +213,11 @@ fn download_redaction_certificate_docs(op: TransformOperation) -> TransformOpera
     op.summary("Download redaction certificate")
         .description(
             "Downloads the redaction's certificate as a PDF/A-2b document to hand over with the \
-             redacted file. It summarizes what was withheld by label, names who uploaded the \
-             file, ran the detection, reviewed, and redacted it by name and email, and holds no \
-             withheld value.",
+             redacted file. It shows the certificate's status, summarizes what was withheld by \
+             label, and names who uploaded the file, ran the detection, reviewed, redacted, and \
+             approved it by name and email. The file name \
+             and reviewers' reasons are printed as written and can hold a withheld value: check \
+             them before handing it over.",
         )
         .download_response("The redaction's certificate.", &["application/pdf"])
 }
@@ -229,14 +244,16 @@ fn verify_certificate_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Verify certificate")
         .description(
             "Verifies a redaction certificate by the reference printed on it (`CERT-48210375`, \
-             or its bare eight digits), with no account: when and by whom it was issued, the \
-             SHA-256 of the redacted file, and how many findings were withheld and left visible, \
-             by label. A reader checks the file they were handed by comparing its `sha256sum` \
+             or its bare eight digits), with no account: when and by whom it was issued, where \
+             it stands now (`status`, as its PDF shows it, and the review state it follows, \
+             `approval`, which names no reviewer), the SHA-256 of the redacted file, and how \
+             many findings were withheld and left visible, by label. A reader checks the file they were handed by comparing its `sha256sum` \
              against `outputSha256`. It names no account, reason, policy, or document, and gives \
              no digest of the original, which the certificate seals with a salt only the issuer \
              holds. A reference that is not eight digits, optionally after \
              `CERT-`, is a 400; one no certificate has, or one whose certificate has passed its \
-             retention, is a 404.",
+             retention, is a 404. It needs no account, so a deployment \
+             should rate limit it in front of the server.",
         )
         .response::<200, Json<CertificateVerification>>()
         .response::<400, Json<ErrorResponse>>()

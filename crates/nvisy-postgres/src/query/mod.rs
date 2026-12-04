@@ -59,12 +59,14 @@ pub use workspace_connection_schedule::WorkspaceConnectionScheduleRepository;
 pub use workspace_connection_syncs::WorkspaceConnectionSyncRepository;
 pub use workspace_connections::{ScheduledConnection, WorkspaceConnectionRepository};
 pub use workspace_detection_edits::{DetectionEditRepository, EditWriteOutcome};
-pub use workspace_detection_policy_versions::DetectionPolicyVersionRepository;
+pub use workspace_detection_policy_versions::{DetectionPolicy, DetectionPolicyVersionRepository};
 pub use workspace_detections::{
     DetectionDocuments, DetectionListRow, DetectionSummary, DetectionTreeRow,
     WorkspaceDetectionRepository,
 };
-pub use workspace_documents::{DocumentWithBlob, ImportedDocumentRef, WorkspaceDocumentRepository};
+pub use workspace_documents::{
+    DocumentWithBlob, ImportedDocumentRef, ListedDocument, WorkspaceDocumentRepository,
+};
 pub use workspace_invites::{InviteCursor, WorkspaceInviteRepository};
 pub use workspace_members::{WorkspaceMemberCursor, WorkspaceMemberRepository};
 pub use workspace_policies::{DerivedPolicy, PolicyWithVersion, WorkspacePolicyRepository};
@@ -76,7 +78,8 @@ pub use workspace_review_events::{
     TimelineCursor, TimelineEntry, TimelineSource, WorkspaceReviewEventRepository,
 };
 pub use workspace_reviews::{
-    ApprovalOutcome, AssignmentOutcome, ReviewDetails, StatusOutcome, WorkspaceReviewRepository,
+    ApprovalOutcome, AssignmentOutcome, RedactionReviewState, ReviewDetails, StatusOutcome,
+    WorkspaceReviewRepository,
 };
 pub use workspace_webhooks::WorkspaceWebhookRepository;
 pub use workspaces::WorkspaceRepository;
