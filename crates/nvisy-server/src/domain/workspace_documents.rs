@@ -15,14 +15,17 @@ use nvisy_postgres::model::{
     UpdateWorkspaceDocument as UpdateDocumentModel, WorkspaceDocument as DocumentModel,
 };
 use nvisy_postgres::query::{
-    DocumentWithBlob, WorkspaceBlobRepository, WorkspaceDocumentRepository,
+    DocumentWithBlob, ListedDocument, WorkspaceBlobRepository, WorkspaceDocumentRepository,
 };
-use nvisy_postgres::types::{CursorPage, CursorPagination, TimeCursor, WithAccountRef};
+use nvisy_postgres::types::{
+    CursorPage, CursorPagination, DocumentFilter, DocumentStage, TimeCursor, WithAccountRef,
+};
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
 use crate::domain::input::ListDocumentsInput;
-use crate::domain::output::BulkDeleteOutcome;
+use crate::domain::output::{BulkDeleteOutcome, WithPolicies};
+use crate::domain::workspace_detections::with_policies;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
 use crate::service::{DocumentStager, EngineService, StagedDocument, event};
@@ -137,9 +140,39 @@ impl WorkspaceDocumentService {
         .await
     }
 
+    /// Resolves a list query's format and modality facets against the engine's
+    /// codec registry into the database filter.
+    fn filter(&self, query: ListDocumentsInput) -> Result<DocumentFilter> {
+        query.to_filter(&self.engine).map_err(|err| {
+            ErrorKind::BadRequest
+                .with_message("Unknown document format filter")
+                .with_context(err.to_string())
+        })
+    }
+
+    /// Counts a workspace's originals by stage, resolving the query's format and
+    /// modality facets as [`list`](Self::list) does.
+    ///
+    /// # Errors
+    ///
+    /// - `BadRequest` if a format or modality filter token matches no known
+    ///   extension or modality.
+    /// - A database error if a connection or the query fails.
+    pub async fn stage_counts(
+        &self,
+        workspace_id: Uuid,
+        query: ListDocumentsInput,
+    ) -> Result<Vec<(DocumentStage, i64)>> {
+        let filter = self.filter(query)?;
+        let mut conn = self.postgres.get_connection().await?;
+        Ok(conn
+            .count_workspace_documents_by_stage(workspace_id, filter)
+            .await?)
+    }
+
     /// Lists a workspace's documents with cursor pagination, each with its backing
-    /// blob and creator, resolving the query's format and modality facets against
-    /// the engine's codec registry.
+    /// blob, creator, state, and latest detection with its policies, resolving the
+    /// query's format and modality facets against the engine's codec registry.
     ///
     /// # Errors
     ///
@@ -151,16 +184,28 @@ impl WorkspaceDocumentService {
         workspace_id: Uuid,
         pagination: CursorPagination<TimeCursor>,
         query: ListDocumentsInput,
-    ) -> Result<CursorPage<WithAccountRef<DocumentWithBlob>>> {
-        let filter = query.to_filter(&self.engine).map_err(|err| {
-            ErrorKind::BadRequest
-                .with_message("Unknown document format filter")
-                .with_context(err.to_string())
-        })?;
+    ) -> Result<CursorPage<WithPolicies<WithAccountRef<ListedDocument>>>> {
+        let filter = self.filter(query)?;
 
+        // One snapshot, so a document's latest detection and its policies
+        // agree.
         let mut conn = self.postgres.get_connection().await?;
         Ok(conn
-            .cursor_list_workspace_documents(workspace_id, pagination, filter)
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(async |conn| {
+                let page = conn
+                    .cursor_list_workspace_documents(workspace_id, pagination, filter)
+                    .await?;
+                with_policies(conn, page, |row| {
+                    row.item
+                        .latest_detection
+                        .as_ref()
+                        .map(|detection| detection.id)
+                })
+                .await
+            })
             .await?)
     }
 

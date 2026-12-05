@@ -1,16 +1,21 @@
 //! The injectable redaction-engine service.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 
 use derive_more::Deref;
+use elide_runtime::certificate::{CertificateApproval, DocumentCertificate, HistoryEvent};
 use elide_runtime::elide::{
     Error as EngineError, ErrorKind as EngineErrorKind, Result as EngineResult,
 };
 use elide_runtime::file::Document;
 use elide_runtime::governance::policy::Policy;
-use elide_runtime::provider::{Deployment, Provider, RequestContext};
+use elide_runtime::provider::deployment::Deployment;
+use elide_runtime::provider::{Provider, RequestContext};
 use elide_runtime::{Analyzed, Engine};
+use uuid::Uuid;
 
+use super::certificate::{CertificateIssuer, CertificateReference};
 use super::config::{self, EngineConfig};
 use super::error::UnknownFormatToken;
 use super::modality::{DocumentModality, format_modality};
@@ -28,6 +33,7 @@ use crate::Result;
 pub struct EngineService {
     #[deref]
     engine: Engine,
+    certificates: CertificateIssuer,
 }
 
 impl EngineService {
@@ -48,7 +54,20 @@ impl EngineService {
         };
 
         let engine = Engine::new(Provider::new(deployment));
-        Ok(Self { engine })
+        let certificates = CertificateIssuer {
+            issuer: config.certificate_issuer,
+            verify_url: config.certificate_verify_url,
+        };
+        Ok(Self {
+            engine,
+            certificates,
+        })
+    }
+
+    /// Who issues the deployment's certificates.
+    #[must_use]
+    pub fn certificate_issuer(&self) -> &str {
+        &self.certificates.issuer
     }
 
     /// Borrows the underlying [`Engine`].
@@ -94,6 +113,37 @@ impl EngineService {
         })
         .await
         .map_err(|err| EngineError::new(EngineErrorKind::Processing, err))?
+    }
+
+    /// Renders the certificate `reference` as a PDF on a blocking thread, on the
+    /// deployment's letterhead: its status under the host's `approval`,
+    /// `history` as the events only the server saw, and each account in
+    /// `names` printed by its name.
+    ///
+    /// Typesetting is CPU-bound, so it runs off the async workers, as
+    /// [`analyze_blocking`](Self::analyze_blocking) does.
+    ///
+    /// # Errors
+    ///
+    /// - A `Processing` engine error if the blocking task panics or is
+    ///   cancelled, or if the page cannot be typeset.
+    /// - A `MalformedInput` engine error if the verification link is too long
+    ///   for a QR code.
+    pub async fn render_certificate<A: Clone + Display + Send + 'static>(
+        &self,
+        certificate: DocumentCertificate,
+        reference: CertificateReference,
+        approval: CertificateApproval,
+        history: Vec<HistoryEvent<A>>,
+        names: HashMap<Uuid, String>,
+    ) -> EngineResult<Vec<u8>> {
+        let letterhead = self
+            .certificates
+            .letterhead(reference, names)
+            .with_approval(approval);
+        tokio::task::spawn_blocking(move || certificate.to_pdf(&letterhead, &history))
+            .await
+            .map_err(|err| EngineError::new(EngineErrorKind::Processing, err))?
     }
 
     /// Resolves file-extension filter tokens to the set of extensions to match.

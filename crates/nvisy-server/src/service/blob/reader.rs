@@ -1,13 +1,15 @@
 //! Read side of the pipeline-run blob store: loading a run's staged outputs.
 
 use elide_runtime::Audit;
+use elide_runtime::certificate::DocumentCertificate;
 use elide_runtime::elide::audit::AuditHash;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use elide_runtime::elide::schema::{Schema, Stored};
 use elide_runtime::file::Document;
-use nvisy_postgres::PgConn;
+use jiff::Timestamp;
 use nvisy_postgres::model::{Blob, WorkspaceDetection, WorkspaceDocument, WorkspaceRedaction};
 use nvisy_postgres::query::WorkspaceBlobRepository;
+use nvisy_postgres::{JiffTimestamp, PgConn};
 use nvisy_s3::{AuditKey, DocumentKey, IntermediateKey, ObjectKey};
 use uuid::Uuid;
 
@@ -15,9 +17,9 @@ use crate::response::{ErrorKind, Result};
 use crate::service::{CryptoService, Infra};
 
 /// Loads a pipeline run's staged outputs from the first-party blob store: reads
-/// and decrypts analyses, review audits and enrichment intermediates, decodes
-/// them, and checks them against their recorded digests. Its write counterpart is
-/// [`ArtifactWriter`].
+/// and decrypts analyses, review audits, certificates and enrichment
+/// intermediates, decodes them, and checks each that records a digest against
+/// it. Its write counterpart is [`ArtifactWriter`].
 ///
 /// Cloneable and cheap to pass around: it holds the shared [`Infra`] clients
 /// (all `Arc`-backed) and takes the per-request database connection as a method
@@ -63,9 +65,10 @@ impl ArtifactReader {
         if detection.audit_blob_id.is_none() && !detection.status.is_complete() {
             return Err(ErrorKind::Conflict.with_message("Detection has no analysis yet"));
         }
-        self.blob_or_gone(
+        blob_or_gone(
             conn,
             detection.audit_blob_id,
+            detection.audit_expires_at,
             "The analysis for this detection has been deleted",
         )
         .await
@@ -110,9 +113,10 @@ impl ArtifactReader {
         conn: &mut PgConn,
         detection: &WorkspaceDetection,
     ) -> Result<Blob> {
-        self.blob_or_gone(
+        blob_or_gone(
             conn,
             detection.intermediate_blob_id,
+            detection.intermediate_expires_at,
             "The intermediates for this detection are not available",
         )
         .await
@@ -185,12 +189,69 @@ impl ArtifactReader {
         conn: &mut PgConn,
         redaction: &WorkspaceRedaction,
     ) -> Result<Blob> {
-        self.blob_or_gone(
+        blob_or_gone(
             conn,
             redaction.review_audit_blob_id,
+            redaction.review_audit_expires_at,
             "The review audit for this redaction has been deleted",
         )
         .await
+    }
+
+    /// Resolves the blob holding a redaction's certificate.
+    ///
+    /// The connection-bound step of loading a certificate; pair with
+    /// [`load_certificate`] to release the connection before the object-store
+    /// round-trip. A redaction always issues a certificate, so a NULL pointer
+    /// means its blob has since been reclaimed (404).
+    ///
+    /// [`load_certificate`]: Self::load_certificate
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the certificate's blob has been reclaimed.
+    /// - A database error if the lookup fails.
+    pub async fn resolve_certificate_blob(
+        &self,
+        conn: &mut PgConn,
+        redaction: &WorkspaceRedaction,
+    ) -> Result<Blob> {
+        blob_or_gone(
+            conn,
+            redaction.certificate_blob_id,
+            redaction.certificate_expires_at,
+            "The certificate for this redaction has been deleted",
+        )
+        .await
+    }
+
+    /// Loads and decodes a redaction's [`DocumentCertificate`] from its already-resolved
+    /// blob. Holds no database connection: only object-store I/O and decryption.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the object is missing from storage (its bytes were purged
+    ///   after the blob was looked up).
+    /// - `InternalServerError` if the blob's storage path is not a valid audit
+    ///   key, if reading its bytes fails, if decrypting them fails, or if the
+    ///   certificate cannot be decoded.
+    /// - A storage error if the object store rejects the read.
+    pub async fn load_certificate(
+        &self,
+        workspace_id: Uuid,
+        certificate_blob: &Blob,
+    ) -> Result<DocumentCertificate> {
+        let plaintext = self
+            .read_decrypted::<AuditKey>(workspace_id, &certificate_blob.storage_path, "certificate")
+            .await?
+            .ok_or_else(|| {
+                ErrorKind::NotFound.with_message("The certificate is missing from storage")
+            })?;
+        serde_json::from_slice(&plaintext).map_err(|err| {
+            ErrorKind::InternalServerError
+                .with_message("Failed to decode certificate")
+                .with_context(err.to_string())
+        })
     }
 
     /// Reads a document's bytes from its blob and builds an engine [`Document`],
@@ -285,23 +346,27 @@ impl ArtifactReader {
             })?;
         Ok(Some(plaintext))
     }
+}
 
-    /// Fetches a blob by its optional id, mapping a reclaimed blob to a 404 with
-    /// `gone_message`. A `None` id is the reclaimed case too: once the bytes pass
-    /// retention the referrer's pointer is nulled (the row is kept), so an absent
-    /// pointer and an absent blob row are the same "gone" outcome. Shared by the
-    /// audit/intermediate/review resolvers, which differ only in that message.
-    async fn blob_or_gone(
-        &self,
-        conn: &mut PgConn,
-        blob_id: Option<Uuid>,
-        gone_message: &'static str,
-    ) -> Result<Blob> {
-        let blob_id = blob_id.ok_or_else(|| ErrorKind::NotFound.with_message(gone_message))?;
-        conn.find_blob_by_id(blob_id)
-            .await?
-            .ok_or_else(|| ErrorKind::NotFound.with_message(gone_message))
+/// Fetches a blob by its optional id, mapping a reclaimed or expired blob to a
+/// 404 with `gone_message`. A `None` id is the reclaimed case too: once the
+/// bytes pass retention the referrer's pointer is nulled (the row is kept), so
+/// an absent pointer and an absent blob row are the same "gone" outcome. A
+/// referrer past `expires_at` is gone already, before the reaper clears its
+/// pointer. Shared by the audit, intermediate, review and certificate
+/// resolvers, which differ only in their columns and message.
+async fn blob_or_gone(
+    conn: &mut PgConn,
+    blob_id: Option<Uuid>,
+    expires_at: Option<JiffTimestamp>,
+    gone_message: &'static str,
+) -> Result<Blob> {
+    let gone = || ErrorKind::NotFound.with_message(gone_message);
+    if expires_at.is_some_and(|at| Timestamp::from(at) <= Timestamp::now()) {
+        return Err(gone());
     }
+    let blob_id = blob_id.ok_or_else(gone)?;
+    conn.find_blob_by_id(blob_id).await?.ok_or_else(gone)
 }
 
 /// The engine digest recorded on an audit, review or intermediates blob when it
@@ -320,4 +385,37 @@ fn recorded_digest(blob: &Blob) -> Result<AuditHash> {
             .with_context(format!("expected 32 bytes, found {}", digest.len()))
     })?;
     Ok(AuditHash::from_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use nvisy_postgres::model::NewBlob;
+    use nvisy_postgres::test_util::TestDatabase;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_referrer_past_its_expiry_is_gone_before_the_reaper_runs() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_account_and_workspace().await;
+        let mut conn = db.client.get_connection().await?;
+        let blob = conn
+            .find_or_create_blob(NewBlob::test(seeded.workspace_id))
+            .await?;
+        let hour = jiff::SignedDuration::from_hours(1);
+        let later = JiffTimestamp::from(Timestamp::now() + hour);
+        let earlier = JiffTimestamp::from(Timestamp::now() - hour);
+
+        let live = blob_or_gone(&mut conn, Some(blob.id), Some(later), "gone").await?;
+        assert_eq!(live.id, blob.id);
+        let kept = blob_or_gone(&mut conn, Some(blob.id), None, "gone").await?;
+        assert_eq!(kept.id, blob.id);
+
+        // Its pointer and blob are still there, but it has expired.
+        let expired = blob_or_gone(&mut conn, Some(blob.id), Some(earlier), "gone")
+            .await
+            .expect_err("an expired referrer is gone");
+        assert_eq!(expired.kind(), ErrorKind::NotFound);
+        Ok(())
+    }
 }

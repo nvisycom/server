@@ -13,6 +13,8 @@
 
 use std::future::Future;
 
+use diesel::dsl::{Eq, InnerJoin, IntoBoxed, LeftJoin, LeftJoinOn, Nullable};
+use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use pgtrgm::expression_methods::TrgmExpressionMethods;
@@ -20,13 +22,16 @@ use uuid::Uuid;
 
 use crate::model::{
     Blob, NewBlob, NewWorkspaceDocument, NewWorkspaceDocumentExport, NewWorkspaceDocumentImport,
-    UpdateWorkspaceDocument, WorkspaceDocument,
+    UpdateWorkspaceDocument, WorkspaceDetection, WorkspaceDocument, WorkspaceDocumentState,
 };
 use crate::query::search::ilike_contains;
 use crate::query::workspace_blobs::WorkspaceBlobRepository;
+use crate::schema::{
+    accounts, workspace_blobs, workspace_detections, workspace_document_states, workspace_documents,
+};
 use crate::types::{
-    AccountRefRow, CursorPage, CursorPagination, DocumentFilter, DocumentKind, TimeCursor,
-    WithAccountRef, keyset, total,
+    AccountRefRow, CursorPage, CursorPagination, DocumentFilter, DocumentKind, DocumentStage,
+    TimeCursor, WithAccountRef, keyset, total,
 };
 use crate::{Error, PgConnection, Result, schema};
 
@@ -43,6 +48,31 @@ pub struct DocumentWithBlob {
     /// The document's backing blob.
     pub blob: Blob,
 }
+
+/// A listed document: the document, its backing blob, what its detections,
+/// redactions, and reviews add up to, and its latest detection.
+#[derive(Debug, Clone)]
+pub struct ListedDocument {
+    /// The document.
+    pub document: WorkspaceDocument,
+    /// The document's backing blob.
+    pub blob: Blob,
+    /// What its detections, redactions, and reviews add up to; `None` for a
+    /// redacted document.
+    pub state: Option<WorkspaceDocumentState>,
+    /// Its latest live detection.
+    pub latest_detection: Option<WorkspaceDetection>,
+}
+
+/// A document list row as loaded: the document, its blob, its creator, and its
+/// left-joined state and latest detection.
+type ListedRow = (
+    WorkspaceDocument,
+    Blob,
+    AccountRefRow,
+    Option<WorkspaceDocumentState>,
+    Option<WorkspaceDetection>,
+);
 
 /// A live document imported from a connection, for deletion reconciliation.
 ///
@@ -169,15 +199,24 @@ pub trait WorkspaceDocumentRepository {
         document_id: Uuid,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// Counts the originals in a workspace that `filter` keeps, by stage. A
+    /// stage no document is at is left out.
+    fn count_workspace_documents_by_stage(
+        &mut self,
+        workspace_id: Uuid,
+        filter: DocumentFilter,
+    ) -> impl Future<Output = Result<Vec<(DocumentStage, i64)>>> + Send;
+
     /// Lists all documents in a workspace with cursor pagination and optional
-    /// filtering, each paired with the handle and avatar of the account that
-    /// created it.
+    /// filtering, each with its state and latest detection, and paired with the
+    /// handle and avatar of
+    /// the account that created it.
     fn cursor_list_workspace_documents(
         &mut self,
         workspace_id: Uuid,
         pagination: CursorPagination<TimeCursor>,
         filter: DocumentFilter,
-    ) -> impl Future<Output = Result<CursorPage<WithAccountRef<DocumentWithBlob>>>> + Send;
+    ) -> impl Future<Output = Result<CursorPage<WithAccountRef<ListedDocument>>>> + Send;
 
     /// Soft-deletes the live documents among `document_ids` that belong to
     /// `workspace_id`, dropping each one's blob reference, and returns the rows it
@@ -508,60 +547,15 @@ impl WorkspaceDocumentRepository for PgConnection {
         workspace_id: Uuid,
         pagination: CursorPagination<TimeCursor>,
         filter: DocumentFilter,
-    ) -> Result<CursorPage<WithAccountRef<DocumentWithBlob>>> {
+    ) -> Result<CursorPage<WithAccountRef<ListedDocument>>> {
         use schema::workspace_documents::dsl;
-        use schema::{accounts, workspace_blobs, workspace_documents};
+        use schema::{workspace_detections, workspace_document_states as states};
 
-        // Precompute filter values
-        let search_term = filter.search.clone();
-        let extensions = filter.extensions.clone();
-        let hash = filter.hash.clone();
-
-        // The scoped builder (filters shared by the count and the page). Content
-        // identity (extension, hash) lives on the blob, so the builder joins each
-        // document to its blob; the join must apply to both the count and the page
-        // or they disagree.
-        let scoped = || {
-            let mut query = workspace_documents::table
-                .inner_join(accounts::table)
-                .inner_join(workspace_blobs::table)
-                .filter(dsl::workspace_id.eq(workspace_id))
-                .filter(dsl::deleted_at.is_null())
-                .into_boxed();
-
-            if let Some(kind) = filter.kind {
-                query = query.filter(dsl::kind.eq(kind));
-            }
-
-            // Hybrid name search: ILIKE substring (works for short queries) OR
-            // trigram similarity (typo tolerance); both served by the trgm index.
-            if let Some(ref term) = search_term {
-                query = query.filter(
-                    dsl::display_name
-                        .ilike(ilike_contains(term))
-                        .or(dsl::display_name.trgm_similar_to(term))
-                        .or(dsl::original_filename.ilike(ilike_contains(term))),
-                );
-            }
-
-            // Apply the extension constraint. A present-but-empty set matches
-            // nothing (an active facet with no members), so apply whenever `Some`.
-            if let Some(ref extensions) = extensions {
-                query = query.filter(dsl::file_extension.eq_any(extensions));
-            }
-
-            // Apply the exact content-hash constraint (dedup lookup).
-            if let Some(ref hash) = hash {
-                query = query.filter(workspace_blobs::content_hash.eq(hash));
-            }
-
-            query
-        };
-
+        let scoped = || listed(workspace_id, &filter);
         let total = total!(pagination, self, scoped().count());
 
         let after = pagination.after_pair();
-        let rows: Vec<(WorkspaceDocument, Blob, AccountRefRow)> = keyset!(
+        let rows: Vec<ListedRow> = keyset!(
             scoped(),
             dsl::created_at,
             dsl::id,
@@ -572,25 +566,53 @@ impl WorkspaceDocumentRepository for PgConnection {
             WorkspaceDocument::as_select(),
             Blob::as_select(),
             AccountRefRow::as_select(),
+            // A left-joined row loads by position, so each model's fields
+            // follow its table's column order.
+            states::all_columns.nullable(),
+            workspace_detections::all_columns.nullable(),
         ))
         .limit(pagination.fetch_limit())
         .load(self)
         .await?;
 
-        let items: Vec<WithAccountRef<DocumentWithBlob>> = rows
+        let items = rows
             .into_iter()
-            .map(|row| WithAccountRef {
-                item: DocumentWithBlob {
-                    document: row.0,
-                    blob: row.1,
+            .map(
+                |(document, blob, account, state, latest_detection)| WithAccountRef {
+                    item: ListedDocument {
+                        document,
+                        blob,
+                        state,
+                        latest_detection,
+                    },
+                    account,
                 },
-                account: row.2,
-            })
+            )
             .collect();
 
         Ok(CursorPage::new(items, total, pagination.limit, |wc| {
             TimeCursor::new(wc.item.document.created_at, wc.item.document.id)
         }))
+    }
+
+    async fn count_workspace_documents_by_stage(
+        &mut self,
+        workspace_id: Uuid,
+        filter: DocumentFilter,
+    ) -> Result<Vec<(DocumentStage, i64)>> {
+        use diesel::dsl::count_star;
+        use schema::workspace_document_states as states;
+        use schema::workspace_documents::dsl;
+
+        // Only originals have a state, so the states of the listed documents
+        // are the originals the filter keeps.
+        let listed_ids = listed(workspace_id, &filter).select(dsl::id);
+        Ok(states::table
+            .filter(states::document_id.eq_any(listed_ids))
+            .group_by(states::stage)
+            .select((states::stage, count_star()))
+            .load(self)
+            .await?)
     }
 
     async fn delete_documents_in_workspace(
@@ -642,11 +664,418 @@ impl WorkspaceDocumentRepository for PgConnection {
     }
 }
 
+/// What a document list reads from: each document with its creator and blob,
+/// and its state and latest detection when it has them.
+type ListedSource = LeftJoinOn<
+    LeftJoin<
+        InnerJoin<InnerJoin<workspace_documents::table, accounts::table>, workspace_blobs::table>,
+        workspace_document_states::table,
+    >,
+    workspace_detections::table,
+    Eq<workspace_document_states::latest_detection_id, Nullable<workspace_detections::id>>,
+>;
+
+/// The live documents of `workspace_id` that `filter` keeps, joined to their
+/// creators, blobs, states and latest detections. The list, its total and the
+/// stage counts all read through it, so they agree.
+fn listed(workspace_id: Uuid, filter: &DocumentFilter) -> IntoBoxed<'_, ListedSource, Pg> {
+    use schema::workspace_document_states as states;
+    use schema::workspace_documents::dsl;
+
+    // Content identity (extension, hash) lives on the blob, so each document
+    // joins its blob.
+    let mut query = workspace_documents::table
+        .inner_join(accounts::table)
+        .inner_join(workspace_blobs::table)
+        .left_join(states::table)
+        .left_join(
+            workspace_detections::table
+                .on(states::latest_detection_id.eq(workspace_detections::id.nullable())),
+        )
+        .filter(dsl::workspace_id.eq(workspace_id))
+        .filter(dsl::deleted_at.is_null())
+        .into_boxed();
+
+    if let Some(kinds) = &filter.kinds {
+        query = query.filter(dsl::kind.eq_any(kinds));
+    }
+
+    // A redacted document has no stage, so a stage constraint never matches
+    // one.
+    if let Some(stages) = &filter.stages {
+        query = query.filter(states::stage.nullable().eq_any(stages));
+    }
+
+    // Hybrid name search: ILIKE substring (works for short queries) OR trigram
+    // similarity (typo tolerance); both served by the trgm index.
+    if let Some(term) = &filter.search {
+        query = query.filter(
+            dsl::display_name
+                .ilike(ilike_contains(term))
+                .or(dsl::display_name.trgm_similar_to(term))
+                .or(dsl::original_filename.ilike(ilike_contains(term))),
+        );
+    }
+
+    // A present-but-empty extension set matches nothing (an active facet with
+    // no members), so it applies whenever `Some`.
+    if let Some(extensions) = &filter.extensions {
+        query = query.filter(dsl::file_extension.eq_any(extensions));
+    }
+
+    // The exact content hash (dedup lookup).
+    if let Some(hash) = &filter.hash {
+        query = query.filter(workspace_blobs::content_hash.eq(hash));
+    }
+
+    query
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::query::{WorkspaceBlobRepository, WorkspaceDocumentRepository};
     use crate::test_util::TestDatabase;
+    use crate::types::DocumentStage;
+
+    /// The stage of the only document a stage filter of `stages` lists, if one.
+    async fn listed_stage(
+        conn: &mut PgConnection,
+        workspace_id: Uuid,
+        stages: Option<Vec<DocumentStage>>,
+    ) -> anyhow::Result<Option<Option<DocumentStage>>> {
+        let page = conn
+            .cursor_list_workspace_documents(
+                workspace_id,
+                CursorPagination::new(10),
+                DocumentFilter {
+                    kinds: Some(vec![DocumentKind::Original]),
+                    stages,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(page.items.len() <= 1);
+        Ok(page
+            .items
+            .first()
+            .map(|row| row.item.state.as_ref().map(|state| state.stage)))
+    }
+
+    #[tokio::test]
+    async fn a_document_s_stage_follows_its_detections_reviews_and_redactions() -> anyhow::Result<()>
+    {
+        use crate::model::{NewWorkspaceDetection, NewWorkspaceRedaction, NewWorkspaceReview};
+        use crate::query::{
+            WorkspaceDetectionRepository, WorkspaceRedactionRepository, WorkspaceReviewRepository,
+        };
+        use crate::schema::workspace_detections::{self, dsl};
+        use crate::types::DetectionStatus;
+
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_document().await;
+        let workspace = seeded.workspace_id;
+        let mut conn = db.client.get_connection().await?;
+        let stage = async |conn: &mut PgConnection| -> anyhow::Result<Option<DocumentStage>> {
+            Ok(listed_stage(conn, workspace, None)
+                .await?
+                .expect("the document is listed"))
+        };
+        let settle = async |conn: &mut PgConnection, id: Uuid, status| -> anyhow::Result<()> {
+            diesel::update(workspace_detections::table.filter(dsl::id.eq(id)))
+                .set(dsl::status.eq(status))
+                .execute(conn)
+                .await?;
+            Ok(())
+        };
+        let detect = async |conn: &mut PgConnection| -> anyhow::Result<Uuid> {
+            Ok(conn
+                .create_workspace_detection(NewWorkspaceDetection::test(
+                    workspace,
+                    seeded.account_id,
+                    seeded.document_id,
+                ))
+                .await?
+                .id)
+        };
+
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Uploaded));
+        let first = detect(&mut conn).await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Detecting));
+        settle(&mut conn, first, DetectionStatus::Failed).await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Failed));
+        settle(&mut conn, first, DetectionStatus::Complete).await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Detected));
+
+        let redaction = conn
+            .create_redaction(NewWorkspaceRedaction::test(first, seeded.account_id))
+            .await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Redacted));
+
+        let review = conn
+            .create_review(NewWorkspaceReview::test(
+                workspace,
+                seeded.document_id,
+                seeded.account_id,
+            ))
+            .await?;
+        assert_eq!(
+            stage(&mut conn).await?,
+            Some(DocumentStage::Redacted),
+            "a draft awaits no decision"
+        );
+        conn.submit_review(review.id, seeded.account_id).await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::InReview));
+        conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
+            .await?;
+        conn.approve_review(review.id, seeded.account_id, 1, redaction.id)
+            .await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Approved));
+        assert_eq!(
+            listed_stage(&mut conn, workspace, Some(vec![DocumentStage::Approved])).await?,
+            Some(Some(DocumentStage::Approved))
+        );
+        assert_eq!(
+            listed_stage(&mut conn, workspace, Some(vec![DocumentStage::Detected])).await?,
+            None
+        );
+
+        // A newer detection starts the workflow over: the approval was of the
+        // one before it.
+        let second = detect(&mut conn).await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Detecting));
+        settle(&mut conn, second, DetectionStatus::Complete).await?;
+        assert_eq!(stage(&mut conn).await?, Some(DocumentStage::Detected));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_document_s_stage_is_its_own() -> anyhow::Result<()> {
+        use crate::model::{NewWorkspaceDetection, NewWorkspaceReview};
+        use crate::query::{WorkspaceDetectionRepository, WorkspaceReviewRepository};
+        use crate::schema::{workspace_detections, workspace_redactions};
+        use crate::types::DetectionStatus;
+
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let workspace = seeded.workspace_id;
+        let mut conn = db.client.get_connection().await?;
+        diesel::update(workspace_detections::table)
+            .set(workspace_detections::status.eq(DetectionStatus::Complete))
+            .execute(&mut conn)
+            .await?;
+
+        // Another original in the same workspace, detected, with no review.
+        let other = conn
+            .create_workspace_document(
+                NewWorkspaceDocument::test(workspace, seeded.account_id, Uuid::nil()),
+                NewBlob::test(workspace),
+            )
+            .await?;
+        let detection = conn
+            .create_workspace_detection(NewWorkspaceDetection::test(
+                workspace,
+                seeded.account_id,
+                other.id,
+            ))
+            .await?;
+        diesel::update(
+            workspace_detections::table.filter(workspace_detections::id.eq(detection.id)),
+        )
+        .set(workspace_detections::status.eq(DetectionStatus::Complete))
+        .execute(&mut conn)
+        .await?;
+
+        // The first document's review is approved; the other's stage does not
+        // follow it.
+        let review = conn
+            .create_review(NewWorkspaceReview::test(
+                workspace,
+                seeded.document_id,
+                seeded.account_id,
+            ))
+            .await?;
+        conn.submit_review(review.id, seeded.account_id).await?;
+        let stages =
+            async |conn: &mut PgConnection| -> anyhow::Result<Vec<(Uuid, Option<DocumentStage>)>> {
+                let mut page = conn
+                    .cursor_list_workspace_documents(
+                        workspace,
+                        CursorPagination::new(10),
+                        DocumentFilter::default(),
+                    )
+                    .await?
+                    .items
+                    .into_iter()
+                    .map(|row| {
+                        (
+                            row.item.document.id,
+                            row.item.state.as_ref().map(|state| state.stage),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                page.sort_by_key(|(id, _)| *id == other.id);
+                Ok(page)
+            };
+        assert_eq!(
+            stages(&mut conn).await?,
+            [
+                (seeded.document_id, Some(DocumentStage::InReview)),
+                (other.id, Some(DocumentStage::Detected)),
+            ]
+        );
+        conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
+            .await?;
+        conn.approve_review(review.id, seeded.account_id, 1, fixture.redaction_id)
+            .await?;
+        assert_eq!(
+            stages(&mut conn).await?,
+            [
+                (seeded.document_id, Some(DocumentStage::Approved)),
+                (other.id, Some(DocumentStage::Detected)),
+            ]
+        );
+
+        // A deleted redaction approves nothing, and leaves nothing redacted.
+        diesel::update(
+            workspace_redactions::table.filter(workspace_redactions::id.eq(fixture.redaction_id)),
+        )
+        .set(workspace_redactions::deleted_at.eq(diesel::dsl::now))
+        .execute(&mut conn)
+        .await?;
+        assert_eq!(
+            stages(&mut conn).await?[0],
+            (seeded.document_id, Some(DocumentStage::Detected))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_an_account_refreshes_the_documents_it_touched() -> anyhow::Result<()> {
+        use crate::model::{NewAccount, NewWorkspaceDetection};
+        use crate::query::{AccountRepository, WorkspaceDetectionRepository};
+        use crate::schema::accounts;
+
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_document().await;
+        let mut conn = db.client.get_connection().await?;
+        let other = conn.create_account(NewAccount::test()).await?.id;
+        conn.create_workspace_detection(NewWorkspaceDetection::test(
+            seeded.workspace_id,
+            other,
+            seeded.document_id,
+        ))
+        .await?;
+        assert_eq!(
+            listed_stage(&mut conn, seeded.workspace_id, None).await?,
+            Some(Some(DocumentStage::Detecting))
+        );
+
+        // The account's detection goes with it, by cascade.
+        diesel::delete(accounts::table.filter(accounts::id.eq(other)))
+            .execute(&mut conn)
+            .await?;
+        assert_eq!(
+            listed_stage(&mut conn, seeded.workspace_id, None).await?,
+            Some(Some(DocumentStage::Uploaded))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stage_counts_cover_every_original_the_filter_keeps() -> anyhow::Result<()> {
+        use crate::model::NewWorkspaceDetection;
+        use crate::query::WorkspaceDetectionRepository;
+
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_account_and_workspace().await;
+        let workspace = seeded.workspace_id;
+        let mut conn = db.client.get_connection().await?;
+        let mut upload = async |name: &str| -> anyhow::Result<WorkspaceDocument> {
+            let mut document =
+                NewWorkspaceDocument::test(workspace, seeded.account_id, Uuid::nil());
+            document.display_name = Some(name.to_owned());
+            Ok(conn
+                .create_workspace_document(document, NewBlob::test(workspace))
+                .await?)
+        };
+
+        // Two uploaded originals, one detecting, and a redacted output, which
+        // has no stage.
+        upload("alpha").await?;
+        upload("beta").await?;
+        let detecting = upload("gamma").await?;
+        let mut output = NewWorkspaceDocument::test(workspace, seeded.account_id, Uuid::nil());
+        output.kind = Some(DocumentKind::Redacted);
+        conn.create_workspace_document(output, NewBlob::test(workspace))
+            .await?;
+        conn.create_workspace_detection(NewWorkspaceDetection::test(
+            workspace,
+            seeded.account_id,
+            detecting.id,
+        ))
+        .await?;
+
+        let mut counts = conn
+            .count_workspace_documents_by_stage(workspace, DocumentFilter::default())
+            .await?;
+        counts.sort_by_key(|&(_, count)| -count);
+        assert_eq!(
+            counts,
+            [(DocumentStage::Uploaded, 2), (DocumentStage::Detecting, 1)]
+        );
+
+        // The filter narrows them as it narrows the list.
+        let counts = conn
+            .count_workspace_documents_by_stage(
+                workspace,
+                DocumentFilter {
+                    search: Some("alpha".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(counts, [(DocumentStage::Uploaded, 1)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_redacted_document_has_no_stage() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_account_and_workspace().await;
+        let workspace = seeded.workspace_id;
+        let mut conn = db.client.get_connection().await?;
+        let mut output = NewWorkspaceDocument::test(workspace, seeded.account_id, Uuid::nil());
+        output.kind = Some(DocumentKind::Redacted);
+        conn.create_workspace_document(output, NewBlob::test(workspace))
+            .await?;
+        let redacted = conn
+            .cursor_list_workspace_documents(
+                workspace,
+                CursorPagination::new(10),
+                DocumentFilter {
+                    kinds: Some(vec![DocumentKind::Redacted]),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(redacted.items[0].item.state, None);
+
+        // So a stage filter never lists one.
+        let staged = conn
+            .cursor_list_workspace_documents(
+                workspace,
+                CursorPagination::new(10),
+                DocumentFilter {
+                    stages: Some(vec![DocumentStage::Uploaded]),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(staged.items.len(), 0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cursor_list_combines_kind_and_original_filename_search() -> anyhow::Result<()> {
@@ -668,7 +1097,7 @@ mod tests {
                 .await?;
         }
         let filter = DocumentFilter {
-            kind: Some(DocumentKind::Original),
+            kinds: Some(vec![DocumentKind::Original]),
             search: Some("cOnTrAcT_50%".into()),
             extensions: Some(vec!["pdf".into()]),
             ..Default::default()
@@ -702,7 +1131,7 @@ mod tests {
                 seeded.workspace_id,
                 CursorPagination::new(10),
                 DocumentFilter {
-                    kind: Some(DocumentKind::Redacted),
+                    kinds: Some(vec![DocumentKind::Redacted]),
                     ..Default::default()
                 },
             )

@@ -5,6 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::service::CertificateReference;
+
 /// Path parameters for workspace member operations.
 #[must_use]
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -93,6 +95,16 @@ pub struct WorkspaceDetectionPathParams {
 pub struct WorkspaceRedactionPathParams {
     /// Opaque identifier of the redaction.
     pub redaction_id: RedactionId,
+}
+
+/// Path parameters for verifying a certificate by its public reference.
+#[must_use]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificatePathParams {
+    /// The certificate's reference, as printed on it (`CERT-48210375`) or as
+    /// its bare eight digits.
+    pub reference: CertificateReference,
 }
 
 /// Path parameters for notification operations.

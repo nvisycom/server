@@ -44,7 +44,8 @@ pub use crate::service::crypto::{CryptoConfig, CryptoService};
 pub(crate) use crate::service::crypto::{CryptoError, HashingReader, LimitedReader, Measurements};
 pub use crate::service::emitter::{NotificationEmitter, UnreadCountEvent, WebhookEmitter};
 pub use crate::service::engine::{
-    DocumentModality, EngineConfig, EngineService, UnknownFormatToken, format_modality,
+    CertificateReference, DocumentModality, EngineConfig, EngineService, UnknownFormatToken,
+    format_modality,
 };
 pub use crate::service::health::{HealthConfig, HealthReading, HealthService};
 pub use crate::service::infra::Infra;

@@ -124,6 +124,18 @@ pub(crate) fn apply(report: &mut Report, decisions: &[(Uuid, EditSet)]) -> Resul
     Ok(())
 }
 
+/// How many findings in `report` stand: entities redaction would act on,
+/// those neither detection nor a reviewer dropped, or that a reviewer
+/// confirmed since.
+pub(crate) fn finding_count(report: &Report) -> i32 {
+    let count = report
+        .parts()
+        .entities()
+        .filter(|part| !part.entity.is_suppressed())
+        .count();
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
 /// The accounts the reviewer events in a report's parts name, sorted by id.
 ///
 /// Every decision this server lands names its author by account id, so each
@@ -302,7 +314,7 @@ mod tests {
         Edit::Add(Add {
             label: LabelRef::new("phone_number"),
             location: TextLocation::inline(at.0..at.1),
-            part: None,
+            part: Vec::new(),
             reason: None,
         })
     }

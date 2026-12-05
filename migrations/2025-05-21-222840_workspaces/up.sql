@@ -104,6 +104,19 @@ COMMENT ON TYPE WORKSPACE_ROLE IS 'Access role of a workspace member: owner, adm
 -- notifications migration).
 ALTER TYPE NOTIFICATION_EVENT ADD VALUE IF NOT EXISTS 'member.joined';
 
+-- Every notification tells of something in one workspace, so it names that
+-- workspace (added here, as the notifications migration runs before workspaces
+-- exist) and goes with it.
+ALTER TABLE account_notifications
+    ADD COLUMN workspace_id UUID NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE;
+
+-- An account's notifications in one workspace, newest first (the workspace
+-- inbox); also serves the cascade from a deleted workspace.
+CREATE INDEX account_notifications_workspace_idx
+    ON account_notifications (workspace_id, account_id, created_at DESC);
+
+COMMENT ON COLUMN account_notifications.workspace_id IS 'Workspace the notification is about';
+
 -- Workspace members table: an account's membership in a workspace.
 CREATE TABLE workspace_members (
     -- Primary key (composite)

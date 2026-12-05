@@ -55,6 +55,12 @@ pub struct WorkspaceDetection {
     ///
     /// [`WorkspaceDetectionEdit`]: crate::model::WorkspaceDetectionEdit
     pub edit_set_rev: i32,
+    /// How many findings the base analysis left standing: entities it found and
+    /// did not drop. `None` until the analysis commits.
+    pub base_finding_count: Option<i32>,
+    /// How many findings stand with the reviewer edits applied: the base count
+    /// until a reviewer edits. `None` until the analysis commits.
+    pub finding_count: Option<i32>,
     /// When a worker last claimed this detection. Acts as a lease: a redelivered
     /// job whose claim is still fresh is skipped, while a stale claim (a worker
     /// that died mid-analysis) can be re-claimed. `None` until first claimed.
@@ -130,4 +136,8 @@ pub struct UpdateWorkspaceDetection {
     pub claimed_at: Option<Option<Timestamp>>,
     /// When the detection completed analysis.
     pub completed_at: Option<Option<Timestamp>>,
+    /// How many findings the base analysis left standing, set when it commits.
+    pub base_finding_count: Option<Option<i32>>,
+    /// How many findings stand with the reviewer edits applied.
+    pub finding_count: Option<Option<i32>>,
 }

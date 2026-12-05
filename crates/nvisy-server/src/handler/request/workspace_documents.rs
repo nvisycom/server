@@ -7,7 +7,7 @@ use derive_more::{AsRef, Into};
 use elide_runtime::elide::codec::FormatRegistry;
 use garde::Validate;
 use nvisy_postgres::model;
-use nvisy_postgres::types::DocumentKind;
+use nvisy_postgres::types::{DocumentKind, DocumentStage};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -111,9 +111,14 @@ registry_token!(
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListWorkspaceDocuments {
-    /// Filter by document role (`original` or `redacted`). Omit to include both.
+    /// Filter by document role (`original`, `redacted`), one or more. Omit to
+    /// list originals only: a redacted file is reached through its redaction.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<DocumentKind>,
+    pub kind: Option<Vec<DocumentKind>>,
+    /// Filter by workflow stage, one or more. Matches originals only: a
+    /// redacted document has no stage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Vec<DocumentStage>>,
     /// Search the display name or original filename (case-insensitive).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
@@ -134,7 +139,8 @@ pub struct ListWorkspaceDocuments {
 impl From<ListWorkspaceDocuments> for ListDocumentsInput {
     fn from(query: ListWorkspaceDocuments) -> Self {
         ListDocumentsInput {
-            kind: query.kind,
+            kinds: Some(query.kind.unwrap_or_else(|| vec![DocumentKind::Original])),
+            stages: query.stage,
             search: query.search,
             formats: query
                 .formats
@@ -143,6 +149,41 @@ impl From<ListWorkspaceDocuments> for ListDocumentsInput {
                 .modality
                 .map(|t| t.into_iter().map(Into::into).collect()),
             hash: query.hash.as_ref().map(DocumentHash::to_bytes),
+        }
+    }
+}
+
+/// Query parameters for counting a workspace's originals by stage: the list's
+/// filters that narrow which documents are counted.
+#[must_use]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CountWorkspaceDocumentStages {
+    /// Search the display name or original filename (case-insensitive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// Filter by file extension. Each entry expands to its format's full
+    /// extension set (so `jpg` also matches `jpeg`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formats: Option<Vec<FormatToken>>,
+    /// Filter by modality (`text`, `tabular`, `image`, `audio`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modality: Option<Vec<ModalityToken>>,
+}
+
+impl From<CountWorkspaceDocumentStages> for ListDocumentsInput {
+    fn from(query: CountWorkspaceDocumentStages) -> Self {
+        ListDocumentsInput {
+            kinds: Some(vec![DocumentKind::Original]),
+            stages: None,
+            search: query.search,
+            formats: query
+                .formats
+                .map(|t| t.into_iter().map(Into::into).collect()),
+            modality: query
+                .modality
+                .map(|t| t.into_iter().map(Into::into).collect()),
+            hash: None,
         }
     }
 }

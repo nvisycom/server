@@ -27,6 +27,11 @@ pub mod sql_types {
     pub struct DocumentKind;
 
     #[derive(Clone, diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
+    #[diesel(postgres_type(name = "document_stage"))]
+    #[diesel(enum_type)]
+    pub struct DocumentStage;
+
+    #[derive(Clone, diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
     #[diesel(postgres_type(name = "identity_provider"))]
     #[diesel(enum_type)]
     pub struct IdentityProvider;
@@ -149,6 +154,7 @@ diesel::table! {
         params -> Jsonb,
         created_at -> Timestamptz,
         expires_at -> Nullable<Timestamptz>,
+        workspace_id -> Uuid,
     }
 }
 
@@ -331,6 +337,8 @@ diesel::table! {
         retention_override -> Nullable<Jsonb>,
         metadata -> Jsonb,
         edit_set_rev -> Int4,
+        base_finding_count -> Nullable<Int4>,
+        finding_count -> Nullable<Int4>,
         claimed_at -> Nullable<Timestamptz>,
         started_at -> Timestamptz,
         completed_at -> Nullable<Timestamptz>,
@@ -357,6 +365,21 @@ diesel::table! {
         connection_id -> Uuid,
         source_key -> Text,
         imported_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use super::sql_types::DocumentStage;
+
+    workspace_document_states (document_id) {
+        document_id -> Uuid,
+        stage -> DocumentStage,
+        latest_detection_id -> Nullable<Uuid>,
+        has_redaction -> Bool,
+        has_open_review -> Bool,
+        approved_redaction_id -> Nullable<Uuid>,
+        approved_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -505,6 +528,9 @@ diesel::table! {
         output_document_id -> Nullable<Uuid>,
         review_audit_blob_id -> Nullable<Uuid>,
         review_audit_expires_at -> Nullable<Timestamptz>,
+        certificate_blob_id -> Nullable<Uuid>,
+        certificate_expires_at -> Nullable<Timestamptz>,
+        certificate_number -> Int4,
         created_at -> Timestamptz,
         deleted_at -> Nullable<Timestamptz>,
     }
@@ -624,6 +650,7 @@ diesel::table! {
 diesel::joinable!(account_api_tokens -> accounts (account_id));
 diesel::joinable!(account_identities -> accounts (account_id));
 diesel::joinable!(account_notifications -> accounts (account_id));
+diesel::joinable!(account_notifications -> workspaces (workspace_id));
 diesel::joinable!(workspace_activities -> accounts (account_id));
 diesel::joinable!(workspace_activities -> workspaces (workspace_id));
 diesel::joinable!(workspace_assistant_jobs -> workspace_review_comments (comment_id));
@@ -645,6 +672,9 @@ diesel::joinable!(workspace_document_exports -> workspace_connections (connectio
 diesel::joinable!(workspace_document_exports -> workspace_documents (document_id));
 diesel::joinable!(workspace_document_imports -> workspace_connections (connection_id));
 diesel::joinable!(workspace_document_imports -> workspace_documents (document_id));
+diesel::joinable!(workspace_document_states -> workspace_detections (latest_detection_id));
+diesel::joinable!(workspace_document_states -> workspace_documents (document_id));
+diesel::joinable!(workspace_document_states -> workspace_redactions (approved_redaction_id));
 diesel::joinable!(workspace_documents -> accounts (account_id));
 diesel::joinable!(workspace_documents -> workspace_blobs (blob_id));
 diesel::joinable!(workspace_documents -> workspaces (workspace_id));
@@ -659,7 +689,6 @@ diesel::joinable!(workspace_policy_versions -> workspaces (workspace_id));
 diesel::joinable!(workspace_providers -> accounts (account_id));
 diesel::joinable!(workspace_providers -> workspaces (workspace_id));
 diesel::joinable!(workspace_redactions -> accounts (account_id));
-diesel::joinable!(workspace_redactions -> workspace_blobs (review_audit_blob_id));
 diesel::joinable!(workspace_redactions -> workspace_detections (detection_id));
 diesel::joinable!(workspace_redactions -> workspace_documents (output_document_id));
 diesel::joinable!(workspace_review_approvals -> workspace_redactions (redaction_id));
@@ -693,6 +722,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     workspace_detections,
     workspace_document_exports,
     workspace_document_imports,
+    workspace_document_states,
     workspace_documents,
     workspace_event_outbox,
     workspace_invites,

@@ -40,6 +40,14 @@ pub trait AccountRepository {
         account_ids: &[Uuid],
     ) -> impl Future<Output = Result<Vec<AccountRefRow>>> + Send;
 
+    /// Finds the accounts `account_ids` name. As with [`Self::find_account_refs`],
+    /// a soft-deleted account still resolves, so a record keeps naming who acted
+    /// in it; an id matching no account is skipped. In no particular order.
+    fn find_accounts(
+        &mut self,
+        account_ids: &[Uuid],
+    ) -> impl Future<Output = Result<Vec<Account>>> + Send;
+
     /// Finds an account by its unique identifier.
     ///
     /// Retrieves a specific account using its UUID, automatically excluding
@@ -178,6 +186,19 @@ impl AccountRepository for PgConnection {
             .await?;
         refs.sort_by_key(|account| account_ids.iter().position(|id| *id == account.id));
         Ok(refs)
+    }
+
+    async fn find_accounts(&mut self, account_ids: &[Uuid]) -> Result<Vec<Account>> {
+        use schema::accounts::{self, dsl};
+
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(accounts::table
+            .filter(dsl::id.eq_any(account_ids))
+            .select(Account::as_select())
+            .load(self)
+            .await?)
     }
 
     async fn find_account_by_id(&mut self, account_id: Uuid) -> Result<Option<Account>> {

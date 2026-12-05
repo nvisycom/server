@@ -12,7 +12,13 @@ use crate::types::{
     AccountRefRow, CursorPage, CursorPagination, RedactionFilter, TimeCursor, WithAccountRef,
     keyset, total,
 };
-use crate::{PgConnection, Result, schema};
+use crate::{AsyncConnection, Error, PgConnection, Result, schema};
+
+/// The constraint that keeps certificate numbers unique.
+const CERTIFICATE_NUMBER_UNIQUE: &str = "workspace_redactions_certificate_number_unique";
+
+/// How many certificate numbers a redaction draws before a collision fails it.
+const CERTIFICATE_NUMBER_ATTEMPTS: u32 = 3;
 
 /// Redacted output metadata for one detection, used by the artifacts endpoint.
 #[derive(Debug, Clone)]
@@ -62,6 +68,32 @@ pub trait WorkspaceRedactionRepository {
         workspace_id: Uuid,
         redaction_id: Uuid,
     ) -> impl Future<Output = Result<Option<WorkspaceRedaction>>> + Send;
+
+    /// The redacted documents among `document_ids` in a workspace whose live
+    /// redaction is its input document's approved redaction: the output of the
+    /// document's latest approved review.
+    fn list_approved_outputs(
+        &mut self,
+        workspace_id: Uuid,
+        document_ids: &[Uuid],
+    ) -> impl Future<Output = Result<Vec<Uuid>>> + Send;
+
+    /// Finds the live redaction in a workspace that wrote the document
+    /// `output_document_id`, even when its detection has since been deleted:
+    /// the file it wrote is still its.
+    fn find_redaction_by_output(
+        &mut self,
+        workspace_id: Uuid,
+        output_document_id: Uuid,
+    ) -> impl Future<Output = Result<Option<WorkspaceRedaction>>> + Send;
+
+    /// Finds the live redaction whose certificate has `certificate_number`, with
+    /// the workspace it belongs to, across every workspace: a certificate's
+    /// reader holds only its number.
+    fn find_redaction_by_certificate_number(
+        &mut self,
+        certificate_number: i32,
+    ) -> impl Future<Output = Result<Option<(WorkspaceRedaction, Uuid)>>> + Send;
 
     /// Lists a detection's redactions with cursor pagination, newest first.
     fn cursor_list_detection_redactions(
@@ -150,11 +182,33 @@ impl WorkspaceRedactionRepository for PgConnection {
     ) -> Result<WorkspaceRedaction> {
         use schema::workspace_redactions;
 
-        Ok(diesel::insert_into(workspace_redactions::table)
-            .values(&new_redaction)
-            .returning(WorkspaceRedaction::as_returning())
-            .get_result(self)
-            .await?)
+        // The certificate number is drawn at random and checked unlocked, so
+        // two concurrent inserts can draw the same one; the loser draws again.
+        // Each attempt runs under its own savepoint, so a losing insert does
+        // not abort a surrounding transaction.
+        let mut attempt = 1;
+        loop {
+            let inserted = self
+                .transaction(async |conn| {
+                    Ok::<_, Error>(
+                        diesel::insert_into(workspace_redactions::table)
+                            .values(&new_redaction)
+                            .returning(WorkspaceRedaction::as_returning())
+                            .get_result(conn)
+                            .await?,
+                    )
+                })
+                .await;
+            match inserted {
+                Err(err)
+                    if attempt < CERTIFICATE_NUMBER_ATTEMPTS
+                        && err.constraint() == Some(CERTIFICATE_NUMBER_UNIQUE) =>
+                {
+                    attempt += 1;
+                }
+                inserted => return inserted,
+            }
+        }
     }
 
     async fn find_redaction_in_workspace(
@@ -175,6 +229,72 @@ impl WorkspaceRedactionRepository for PgConnection {
             .filter(detections::workspace_id.eq(workspace_id))
             .filter(detections::deleted_at.is_null())
             .select(WorkspaceRedaction::as_select())
+            .first(self)
+            .await
+            .optional()?)
+    }
+
+    async fn list_approved_outputs(
+        &mut self,
+        workspace_id: Uuid,
+        document_ids: &[Uuid],
+    ) -> Result<Vec<Uuid>> {
+        use schema::workspace_detections::dsl as detections;
+        use schema::workspace_redactions::dsl as redactions;
+        use schema::{
+            workspace_detections, workspace_document_states as states, workspace_redactions,
+        };
+
+        if document_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let outputs: Vec<Option<Uuid>> = workspace_redactions::table
+            .inner_join(workspace_detections::table)
+            .inner_join(states::table.on(states::document_id.eq(detections::input_document_id)))
+            .filter(redactions::output_document_id.eq_any(document_ids))
+            .filter(redactions::deleted_at.is_null())
+            .filter(detections::workspace_id.eq(workspace_id))
+            .filter(states::approved_redaction_id.eq(redactions::id.nullable()))
+            .select(redactions::output_document_id)
+            .load(self)
+            .await?;
+        Ok(outputs.into_iter().flatten().collect())
+    }
+
+    async fn find_redaction_by_output(
+        &mut self,
+        workspace_id: Uuid,
+        output_document_id: Uuid,
+    ) -> Result<Option<WorkspaceRedaction>> {
+        use schema::workspace_detections::dsl as detections;
+        use schema::workspace_redactions::dsl as redactions;
+        use schema::{workspace_detections, workspace_redactions};
+
+        Ok(workspace_redactions::table
+            .inner_join(workspace_detections::table)
+            .filter(redactions::output_document_id.eq(output_document_id))
+            .filter(redactions::deleted_at.is_null())
+            .filter(detections::workspace_id.eq(workspace_id))
+            .select(WorkspaceRedaction::as_select())
+            .first(self)
+            .await
+            .optional()?)
+    }
+
+    async fn find_redaction_by_certificate_number(
+        &mut self,
+        certificate_number: i32,
+    ) -> Result<Option<(WorkspaceRedaction, Uuid)>> {
+        use schema::workspace_detections::dsl as detections;
+        use schema::workspace_redactions::dsl as redactions;
+        use schema::{workspace_detections, workspace_redactions};
+
+        Ok(workspace_redactions::table
+            .inner_join(workspace_detections::table)
+            .filter(redactions::certificate_number.eq(certificate_number))
+            .filter(redactions::deleted_at.is_null())
+            .filter(detections::deleted_at.is_null())
+            .select((WorkspaceRedaction::as_select(), detections::workspace_id))
             .first(self)
             .await
             .optional()?)
@@ -272,6 +392,37 @@ mod tests {
     use crate::model::{NewWorkspaceDetection, NewWorkspaceRedaction};
     use crate::query::{WorkspaceDetectionRepository, WorkspaceRedactionRepository};
     use crate::test_util::{TestDatabase, backdate};
+
+    #[tokio::test]
+    async fn each_certificate_number_is_eight_digits_and_finds_its_redaction() -> anyhow::Result<()>
+    {
+        let db = TestDatabase::start().await;
+        let (account_id, workspace_id, detection_id) = seed_detection(&db).await?;
+        let mut conn = db.client.get_connection().await?;
+        let first = conn
+            .create_redaction(NewWorkspaceRedaction::test(detection_id, account_id))
+            .await?;
+        let second = conn
+            .create_redaction(NewWorkspaceRedaction::test(detection_id, account_id))
+            .await?;
+
+        for redaction in [&first, &second] {
+            assert!((10_000_000..=99_999_999).contains(&redaction.certificate_number));
+        }
+        assert_ne!(first.certificate_number, second.certificate_number);
+
+        let (found, found_in) = conn
+            .find_redaction_by_certificate_number(second.certificate_number)
+            .await?
+            .expect("the redaction holding the number");
+        assert_eq!((found.id, found_in), (second.id, workspace_id));
+        assert!(
+            conn.find_redaction_by_certificate_number(1)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn detection_outputs_exclude_other_workspaces_and_deleted_files() -> anyhow::Result<()> {

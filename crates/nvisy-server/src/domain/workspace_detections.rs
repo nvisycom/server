@@ -24,7 +24,7 @@ use nvisy_postgres::model::{
     WorkspaceDetection as WorkspaceDetectionModel,
 };
 use nvisy_postgres::query::{
-    DetectionDocuments, DetectionEditRepository, DetectionListRow,
+    DetectionDocuments, DetectionEditRepository, DetectionListRow, DetectionPolicy,
     DetectionPolicyVersionRepository, EditWriteOutcome, OutboxRepository,
     WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspacePolicyRepository,
     WorkspacePolicyVersionRepository,
@@ -32,13 +32,13 @@ use nvisy_postgres::query::{
 use nvisy_postgres::types::{
     AccountRefRow, CursorPage, CursorPagination, DetectionFilter, DetectionStatus, Json, TimeCursor,
 };
-use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
+use nvisy_postgres::{AsyncConnection, PgClient, PgConn, PgConnection};
 use uuid::Uuid;
 
 use crate::domain::detection_decisions;
 use crate::domain::input::{CreateDetectionInput, DerivedPolicyInput, DetectionSourceInput};
 use crate::domain::json::{encode, parse_policy_definition};
-use crate::domain::output::{CreatedDetection, FoundDetection};
+use crate::domain::output::{CreatedDetection, FoundDetection, WithPolicies};
 use crate::domain::workspace_policies::resolve_derived_policy;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
@@ -203,6 +203,7 @@ impl WorkspaceDetectionService {
                     input: Some(document.display_name),
                 },
                 edits: Vec::new(),
+                policies: Vec::new(),
             },
             created: true,
         })
@@ -232,10 +233,20 @@ impl WorkspaceDetectionService {
         workspace_id: Uuid,
         pagination: CursorPagination<TimeCursor>,
         filter: &DetectionFilter,
-    ) -> Result<CursorPage<DetectionListRow>> {
+    ) -> Result<CursorPage<WithPolicies<DetectionListRow>>> {
+        // One snapshot, so a detection's policies match the status it lists
+        // with: none until its analysis has committed.
         let mut conn = self.postgres.get_connection().await?;
         Ok(conn
-            .cursor_list_workspace_detections(workspace_id, pagination, filter)
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(async |conn| {
+                let page = conn
+                    .cursor_list_workspace_detections(workspace_id, pagination, filter)
+                    .await?;
+                with_policies(conn, page, |row| Some(row.detection.id)).await
+            })
             .await?)
     }
 
@@ -346,7 +357,9 @@ impl WorkspaceDetectionService {
     /// changed one is credited to `account_id`. Before storing, the edits are
     /// validated against the detection's base analysis and trial-applied exactly
     /// as a redaction would apply them, so an invalid set is never persisted to
-    /// wedge a later redaction. Clearing needs no analysis and skips this.
+    /// wedge a later redaction, and the detection's finding count is taken from
+    /// the result. Clearing needs no analysis and skips this, restoring the base
+    /// analysis's count.
     ///
     /// # Errors
     ///
@@ -365,11 +378,13 @@ impl WorkspaceDetectionService {
         expected_rev: i32,
         edits: Option<EditSet>,
     ) -> Result<WorkspaceDetectionModel> {
-        let decisions = match &edits {
-            None => Vec::new(),
+        let (decisions, finding_count) = match &edits {
+            None => (Vec::new(), None),
             Some(edits) => {
-                self.prepare_decisions(workspace_id, detection_id, account_id, edits)
-                    .await?
+                let (decisions, count) = self
+                    .prepare_decisions(workspace_id, detection_id, account_id, edits)
+                    .await?;
+                (decisions, Some(count))
             }
         };
 
@@ -381,6 +396,7 @@ impl WorkspaceDetectionService {
                 account_id,
                 expected_rev,
                 decisions,
+                finding_count,
             )
             .await?
         {
@@ -395,13 +411,14 @@ impl WorkspaceDetectionService {
     /// Splits `edits` into the decisions to store, after checking they apply to the
     /// detection's base analysis as a redaction would apply them: under each
     /// decision's author, keeping a stored decision's author when it is unchanged.
+    /// Returns them with how many findings stand once they apply.
     async fn prepare_decisions(
         &self,
         workspace_id: Uuid,
         detection_id: Uuid,
         account_id: Uuid,
         edits: &EditSet,
-    ) -> Result<Vec<NewDetectionDecision>> {
+    ) -> Result<(Vec<NewDetectionDecision>, i32)> {
         let detection = self.find(workspace_id, detection_id).await?;
         let stored: HashMap<String, (Uuid, serde_json::Value)> = {
             let mut conn = self.postgres.get_connection().await?;
@@ -443,7 +460,7 @@ impl WorkspaceDetectionService {
         let mut audit = self.load_base_audit(workspace_id, &detection).await?;
         edits.validate(&audit.report)?;
         detection_decisions::apply(&mut audit.report, &attributed)?;
-        Ok(decisions)
+        Ok((decisions, detection_decisions::finding_count(&audit.report)))
     }
 
     /// Loads a detection's base analysis (its [`Audit`]), for validating reviewer
@@ -616,13 +633,51 @@ async fn found_detection(
                 .detection_document_names(workspace_id, &found.item)
                 .await?;
             let edits = conn.list_detection_edits(found.item.id).await?;
+            let policies = conn.list_detection_policies(&[found.item.id]).await?;
             Ok(Some(FoundDetection {
                 detection: found.item,
                 trigger: found.account,
                 documents,
                 edits,
+                policies,
             }))
         })
         .await?;
     found.ok_or_else(|| Error::not_found(Resource::Detection))
+}
+
+/// Pairs each row of `page` with the policies its detection, named by
+/// `detection_of`, ran under, in one query for the whole page. Run it in the
+/// transaction that read the page, so the two agree.
+///
+/// # Errors
+///
+/// - A database error if the query fails.
+pub(crate) async fn with_policies<T>(
+    conn: &mut PgConnection,
+    page: CursorPage<T>,
+    detection_of: impl Fn(&T) -> Option<Uuid>,
+) -> nvisy_postgres::Result<CursorPage<WithPolicies<T>>> {
+    let ids: Vec<Uuid> = page.items.iter().filter_map(&detection_of).collect();
+    let mut policies: HashMap<Uuid, Vec<DetectionPolicy>> = HashMap::new();
+    for policy in conn.list_detection_policies(&ids).await? {
+        policies
+            .entry(policy.detection_id)
+            .or_default()
+            .push(policy);
+    }
+    Ok(CursorPage {
+        items: page
+            .items
+            .into_iter()
+            .map(|item| WithPolicies {
+                policies: detection_of(&item)
+                    .and_then(|id| policies.remove(&id))
+                    .unwrap_or_default(),
+                item,
+            })
+            .collect(),
+        total: page.total,
+        next_cursor: page.next_cursor,
+    })
 }

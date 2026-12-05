@@ -86,7 +86,10 @@ impl NotificationEmitter {
     /// Takes the caller's open connection so the count read shares the same
     /// connection as the insert or update that triggered it.
     pub async fn broadcast_unread(&self, conn: &mut PgConn, account_id: Uuid) {
-        let unread_count = match conn.count_unread_account_notifications(account_id).await {
+        let unread_count = match conn
+            .count_unread_account_notifications(account_id, None)
+            .await
+        {
             Ok(count) => count,
             Err(err) => {
                 tracing::debug!(
@@ -153,6 +156,7 @@ impl NotificationEmitter {
 
         conn.create_account_notification(NewAccountNotification {
             account_id,
+            workspace_id,
             notify_type: event,
             params,
             expires_at: None,
@@ -200,6 +204,7 @@ impl NotificationEmitter {
             .iter()
             .map(|&account_id| NewAccountNotification {
                 account_id,
+                workspace_id,
                 notify_type: event,
                 params: params.clone(),
                 expires_at: None,
@@ -241,7 +246,6 @@ mod tests {
         });
         let payload = || {
             NotificationPayload::MemberJoined(MemberJoinedParams {
-                workspace_id: seeded.workspace_id,
                 member_id: seeded.account_id,
             })
         };
@@ -271,7 +275,7 @@ mod tests {
                     .unwrap()
             );
             assert_eq!(
-                conn.count_unread_account_notifications(seeded.account_id)
+                conn.count_unread_account_notifications(seeded.account_id, None)
                     .await
                     .unwrap(),
                 1
@@ -294,7 +298,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            conn.count_unread_account_notifications(seeded.account_id)
+            conn.count_unread_account_notifications(seeded.account_id, None)
                 .await
                 .unwrap(),
             2

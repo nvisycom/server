@@ -8,6 +8,7 @@ use elide_runtime::provider::KeyConfig;
 use nvisy_core::Secret;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 /// The length of a [`RedactionKey`] in bytes: what AES-256 requires, and a
 /// sound length for HMAC.
@@ -27,7 +28,7 @@ impl RedactionKey {
     #[must_use]
     pub fn into_key_config(self) -> KeyConfig {
         KeyConfig::Static {
-            key: self.0.into_inner(),
+            key: Zeroizing::new(self.0.into_inner()),
         }
     }
 }

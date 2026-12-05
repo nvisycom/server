@@ -94,6 +94,15 @@ impl FileService {
         self.oauth.contains_key(&provider)
     }
 
+    /// The providers the host has configured an OAuth app for, the only ones
+    /// that can be connected, in declaration order.
+    #[must_use]
+    pub fn configured_providers(&self) -> Vec<FileServiceProvider> {
+        FileServiceProvider::iter()
+            .filter(|provider| self.is_configured(*provider))
+            .collect()
+    }
+
     /// The [`OAuthClient`] for `provider`: the handle for the authorize URL and
     /// the code and token exchanges.
     ///

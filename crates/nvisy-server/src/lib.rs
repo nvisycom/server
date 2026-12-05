@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
+// Axum handlers take their dependencies as typed extractor arguments, a
+// signature the framework fixes, so a dependency-heavy one exceeds the argument
+// limit by construction. A long function that does one thing reads better whole
+// than split to satisfy a line count.
+#![allow(clippy::too_many_arguments, clippy::too_many_lines)]
 
 mod args;
 mod error;

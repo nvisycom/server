@@ -3,7 +3,7 @@
 use nvisy_postgres::model::{
     WorkspaceDetection as WorkspaceDetectionModel, WorkspaceDetectionEdit,
 };
-use nvisy_postgres::query::DetectionDocuments;
+use nvisy_postgres::query::{DetectionDocuments, DetectionPolicy};
 use nvisy_postgres::types::{AccountRefRow, WithAccountRef};
 
 /// A newly created or idempotently replayed detection, with the context a response
@@ -29,4 +29,16 @@ pub struct FoundDetection {
     pub documents: DetectionDocuments,
     /// The detection's reviewer decisions, each with its author, oldest-set first.
     pub edits: Vec<WithAccountRef<WorkspaceDetectionEdit>>,
+    /// The policies its analysis ran under, at the versions it pinned: none
+    /// until the analysis completes.
+    pub policies: Vec<DetectionPolicy>,
+}
+
+/// A list row with the policies its detection's analysis ran under.
+pub struct WithPolicies<T> {
+    /// The list row.
+    pub item: T,
+    /// The policies its detection's analysis ran under, at the versions it
+    /// pinned: none until the analysis completes, or with no detection.
+    pub policies: Vec<DetectionPolicy>,
 }

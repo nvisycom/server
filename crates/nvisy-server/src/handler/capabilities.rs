@@ -21,8 +21,8 @@ use nvisy_postgres::types::IdentityProvider;
 
 use crate::extract::{AuthState, Json};
 use crate::handler::response::{
-    AuthCapabilities, ConnectorCapabilities, FileProviders, FormatCapabilities,
-    InferenceCapabilities, RecognizerCatalog, SupportedFormat,
+    AuthCapabilities, ConnectorCapabilities, FormatCapabilities, InferenceCapabilities,
+    RecognizerCatalog, SupportedFormat,
 };
 use crate::service::{EngineService, OidcService, ServiceState, SignupConfig, format_modality};
 
@@ -69,7 +69,7 @@ async fn list_connectors(
     _: AuthState,
 ) -> Json<ConnectorCapabilities> {
     Json(ConnectorCapabilities {
-        file_services: FileProviders::from_service(&file_service),
+        file_services: file_service.configured_providers(),
         object_stores: true,
         inference: InferenceCapabilities::from_policy(endpoint_policy),
     })
@@ -78,10 +78,10 @@ async fn list_connectors(
 fn list_connectors_docs(op: TransformOperation) -> TransformOperation {
     op.summary("List connectors")
         .description(
-            "Returns which connector families and providers this deployment can create: each \
-             OAuth file-service provider is available only when its app is configured on the \
-             server, while object-store and inference connections carry their own credentials \
-             and are always available. The inference section also reports whether a local Ollama \
+            "Returns which connector families and providers this deployment can create: \
+             `fileServices` lists the OAuth file-service providers whose app is configured on \
+             the server, each a `provider` the connect request takes, while object-store and \
+             inference connections carry their own credentials and are always available. The inference section also reports whether a local Ollama \
              backend can be used (self-hosted deployments only). Use it to render the connect UI \
              without probing.",
         )
@@ -202,6 +202,7 @@ mod tests {
     use nvisy_core::Secret;
     use nvisy_file_service::OAuthApps;
     use nvisy_file_service::oauth::OAuthApp;
+    use nvisy_file_service::provider::FileServiceProvider;
 
     use super::*;
     use crate::service::DocumentModality;
@@ -239,19 +240,17 @@ mod tests {
         };
         let file_service = FileService::new(&apps).unwrap();
 
-        let providers = FileProviders::from_service(&file_service);
-
-        assert!(providers.google_drive);
-        assert!(!providers.dropbox);
-        assert!(!providers.one_drive);
-        assert!(!providers.box_provider);
+        assert_eq!(
+            file_service.configured_providers(),
+            [FileServiceProvider::GoogleDrive]
+        );
     }
 
     #[tokio::test]
     async fn formats_report_what_the_engine_decodes() {
         use crate::service::{EngineConfig, EngineService};
 
-        let engine = EngineService::from_config(EngineConfig { config_path: None })
+        let engine = EngineService::from_config(EngineConfig::default())
             .await
             .expect("default engine builds");
         let capabilities = super::format_capabilities(&engine);

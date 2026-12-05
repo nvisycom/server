@@ -8,8 +8,7 @@
 
 use nvisy_nats::stream::BroadcastStream;
 use nvisy_postgres::PgClient;
-use nvisy_postgres::model::AccountNotification;
-use nvisy_postgres::query::AccountNotificationRepository;
+use nvisy_postgres::query::{AccountNotificationRepository, ListedNotification};
 use nvisy_postgres::types::{CursorPage, CursorPagination, TimeCursor};
 use uuid::Uuid;
 
@@ -39,8 +38,9 @@ impl AccountNotificationService {
         Self { postgres, emitter }
     }
 
-    /// Lists the account's notifications, most recent first (a pure read; does not
-    /// change read status).
+    /// Lists the account's notifications, most recent first, each with its
+    /// workspace, in `workspace_id` only when given (a pure read; does not change
+    /// read status).
     ///
     /// # Errors
     ///
@@ -48,11 +48,12 @@ impl AccountNotificationService {
     pub async fn list(
         &self,
         account_id: Uuid,
+        workspace_id: Option<Uuid>,
         pagination: CursorPagination<TimeCursor>,
-    ) -> Result<CursorPage<AccountNotification>> {
+    ) -> Result<CursorPage<ListedNotification>> {
         let mut conn = self.postgres.get_connection().await?;
         Ok(conn
-            .cursor_list_account_notifications(account_id, pagination)
+            .cursor_list_account_notifications(account_id, workspace_id, pagination)
             .await?)
     }
 
@@ -68,31 +69,35 @@ impl AccountNotificationService {
         self.emitter.subscribe_unread(account_id).await
     }
 
-    /// Returns the account's unread notification count.
+    /// Returns the account's unread notification count, in `workspace_id` only
+    /// when given.
     ///
     /// # Errors
     ///
     /// - A database error if the connection or query fails.
-    pub async fn unread_count(&self, account_id: Uuid) -> Result<i64> {
+    pub async fn unread_count(&self, account_id: Uuid, workspace_id: Option<Uuid>) -> Result<i64> {
         let mut conn = self.postgres.get_connection().await?;
-        Ok(conn.count_unread_account_notifications(account_id).await?)
+        Ok(conn
+            .count_unread_account_notifications(account_id, workspace_id)
+            .await?)
     }
 
-    /// Marks every unread notification read, broadcasting the now-zero count when
-    /// any were marked. Returns how many it marked.
+    /// Marks every unread notification read, in `workspace_id` only when given,
+    /// broadcasting the account's new unread count when any were marked. Returns
+    /// how many it marked.
     ///
     /// # Errors
     ///
     /// - A database error if the connection or query fails.
-    pub async fn mark_all_read(&self, account_id: Uuid) -> Result<i64> {
+    pub async fn mark_all_read(&self, account_id: Uuid, workspace_id: Option<Uuid>) -> Result<i64> {
         let mut conn = self.postgres.get_connection().await?;
         let marked_read = i64::try_from(
-            conn.mark_all_account_notifications_as_read(account_id)
+            conn.mark_all_account_notifications_as_read(account_id, workspace_id)
                 .await?,
         )
         .unwrap_or(i64::MAX);
 
-        // Push the now-zero unread count so a watching badge clears live.
+        // Push the new unread count so a watching badge updates live.
         if marked_read > 0 {
             self.emitter.broadcast_unread(&mut conn, account_id).await;
         }

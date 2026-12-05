@@ -5,13 +5,16 @@ use jiff::Timestamp;
 use nvisy_postgres::model::{
     WorkspaceDetection as DetectionModel, WorkspaceDetectionEdit as EditModel,
 };
-use nvisy_postgres::query::DetectionDocuments;
-use nvisy_postgres::types::{DetectionId, DetectionMetadata, DetectionStatus, WithAccountRef};
+use nvisy_postgres::query::{DetectionDocuments, DetectionListRow, DetectionPolicy};
+use nvisy_postgres::types::{
+    DetectionId, DetectionMetadata, DetectionStatus, PolicyKind, WithAccountRef,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{AccountRef, Page, WorkspaceRef};
+use crate::domain::output::WithPolicies;
 
 /// Response type for a detection.
 ///
@@ -44,6 +47,9 @@ pub struct WorkspaceDetection {
     pub error: Option<String>,
     /// Non-encrypted metadata for filtering/display.
     pub metadata: DetectionMetadata,
+    /// The policies the analysis ran under, at the versions it ran, by display
+    /// name. Empty until the analysis completes.
+    pub policies: Vec<WorkspaceDetectionPolicy>,
     /// The reviewer decisions applied over the base analysis at redact time, one
     /// per entry, each with the reviewer who last set it, oldest first. Together
     /// they are the detection's edits: join every entry's `edit` into one set to
@@ -58,6 +64,33 @@ pub struct WorkspaceDetection {
     /// When the detection completed analysis.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<Timestamp>,
+}
+
+/// A policy a detection ran under, at the version it ran.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDetectionPolicy {
+    /// The policy's id.
+    pub id: Uuid,
+    /// The policy's display name now. A derived policy's is a content hash,
+    /// not a name to show.
+    pub display_name: String,
+    /// How the policy came to exist: `derived` when minted from the label list
+    /// the detection was started with, `authored` otherwise.
+    pub kind: PolicyKind,
+    /// The version the analysis ran.
+    pub version_number: i32,
+}
+
+impl From<DetectionPolicy> for WorkspaceDetectionPolicy {
+    fn from(policy: DetectionPolicy) -> Self {
+        Self {
+            id: policy.policy_id,
+            display_name: policy.display_name,
+            kind: policy.kind,
+            version_number: policy.version_number,
+        }
+    }
 }
 
 /// One reviewer decision on a detection, with the reviewer who last set it.
@@ -96,6 +129,9 @@ pub struct WorkspaceDetectionSummary {
     pub error: Option<String>,
     /// Free-form tags attached to the detection (empty when none).
     pub tags: Vec<String>,
+    /// The policies the analysis ran under, at the versions it ran, by display
+    /// name. Empty until the analysis completes.
+    pub policies: Vec<WorkspaceDetectionPolicy>,
     /// When the detection started.
     pub started_at: Timestamp,
     /// When analysis finished.
@@ -108,8 +144,12 @@ pub struct WorkspaceDetectionSummary {
 }
 
 impl WorkspaceDetectionSummary {
-    /// Builds a compact response from a list query's projection.
-    pub fn from_row(row: nvisy_postgres::query::DetectionListRow, workspace: WorkspaceRef) -> Self {
+    /// Builds a compact response from a listed detection and its policies.
+    pub fn from_listed(listed: WithPolicies<DetectionListRow>, workspace: WorkspaceRef) -> Self {
+        let WithPolicies {
+            item: row,
+            policies,
+        } = listed;
         Self {
             id: DetectionId::from_uuid(row.detection.id),
             workspace,
@@ -123,6 +163,7 @@ impl WorkspaceDetectionSummary {
                 .tags
                 .map(|tags| tags.or_default())
                 .unwrap_or_default(),
+            policies: policies.into_iter().map(Into::into).collect(),
             started_at: row.detection.started_at.into(),
             completed_at: row.detection.completed_at.map(Into::into),
             has_intermediate: row.detection.has_intermediate,
@@ -136,14 +177,15 @@ pub type WorkspaceDetectionsPage = Page<WorkspaceDetectionSummary>;
 
 impl WorkspaceDetection {
     /// Creates a detection response from the database model, the owning workspace
-    /// id and handle, the triggering account, and the resolved input file display
-    /// name.
+    /// id and handle, the triggering account, the resolved input file display
+    /// name, the reviewer decisions, and the policies the analysis ran under.
     pub fn from_model(
         detection: &DetectionModel,
         workspace: WorkspaceRef,
         triggered_by: AccountRef,
         files: DetectionDocuments,
         edits: Vec<WithAccountRef<EditModel>>,
+        policies: Vec<DetectionPolicy>,
     ) -> Self {
         // Surface the failure reason (written to metadata.error by the worker /
         // enqueue-failure path) as a dedicated field for a failed detection.
@@ -173,6 +215,7 @@ impl WorkspaceDetection {
             status: detection.status,
             error,
             metadata,
+            policies: policies.into_iter().map(Into::into).collect(),
             edits,
             edit_set_rev: detection.edit_set_rev,
             started_at: detection.started_at.into(),

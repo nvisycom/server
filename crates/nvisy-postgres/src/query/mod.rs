@@ -41,15 +41,16 @@ pub use account_api_tokens::AccountApiTokenRepository;
 pub use account_identities::{
     AccountIdentityRepository, DeleteIdentityOutcome, LinkIdentityOutcome,
 };
-pub use account_notifications::AccountNotificationRepository;
+pub use account_notifications::{AccountNotificationRepository, ListedNotification};
 pub use accounts::AccountRepository;
 pub use analytics::{
     AnalyticsSnapshot, DetectionDayPoint, DetectionDurations, DetectionStatusCount, StorageByKind,
     WorkspaceAnalyticsRepository,
 };
 pub use blob_pointers::{
-    clear_expired_detection_audits, clear_expired_detection_intermediates,
-    clear_expired_document_blobs, clear_expired_review_audits,
+    clear_expired_certificates, clear_expired_detection_audits,
+    clear_expired_detection_intermediates, clear_expired_document_blobs,
+    clear_expired_review_audits,
 };
 pub use outbox::{NewOutboxRow, OutboxRepository, OutboxRow};
 pub use workspace_activities::{ActivityFilter, WorkspaceActivityRepository};
@@ -58,12 +59,14 @@ pub use workspace_connection_schedule::WorkspaceConnectionScheduleRepository;
 pub use workspace_connection_syncs::WorkspaceConnectionSyncRepository;
 pub use workspace_connections::{ScheduledConnection, WorkspaceConnectionRepository};
 pub use workspace_detection_edits::{DetectionEditRepository, EditWriteOutcome};
-pub use workspace_detection_policy_versions::DetectionPolicyVersionRepository;
+pub use workspace_detection_policy_versions::{DetectionPolicy, DetectionPolicyVersionRepository};
 pub use workspace_detections::{
     DetectionDocuments, DetectionListRow, DetectionSummary, DetectionTreeRow,
     WorkspaceDetectionRepository,
 };
-pub use workspace_documents::{DocumentWithBlob, ImportedDocumentRef, WorkspaceDocumentRepository};
+pub use workspace_documents::{
+    DocumentWithBlob, ImportedDocumentRef, ListedDocument, WorkspaceDocumentRepository,
+};
 pub use workspace_invites::{InviteCursor, WorkspaceInviteRepository};
 pub use workspace_members::{WorkspaceMemberCursor, WorkspaceMemberRepository};
 pub use workspace_policies::{DerivedPolicy, PolicyWithVersion, WorkspacePolicyRepository};
@@ -75,7 +78,8 @@ pub use workspace_review_events::{
     TimelineCursor, TimelineEntry, TimelineSource, WorkspaceReviewEventRepository,
 };
 pub use workspace_reviews::{
-    ApprovalOutcome, AssignmentOutcome, ReviewDetails, StatusOutcome, WorkspaceReviewRepository,
+    ApprovalOutcome, AssignmentOutcome, RedactionReviewState, ReviewDetails, StatusOutcome,
+    WorkspaceReviewRepository,
 };
 pub use workspace_webhooks::WorkspaceWebhookRepository;
 pub use workspaces::WorkspaceRepository;

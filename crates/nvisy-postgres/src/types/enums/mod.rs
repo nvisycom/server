@@ -27,6 +27,7 @@ pub mod workspace_role;
 
 // Document-related enumerations
 pub mod document_kind;
+pub mod document_stage;
 
 // Detection-related enumerations
 pub mod detection_status;
@@ -40,6 +41,7 @@ pub use api_token_type::ApiTokenType;
 pub use connection_type::ConnectionType;
 pub use detection_status::DetectionStatus;
 pub use document_kind::DocumentKind;
+pub use document_stage::DocumentStage;
 pub use identity_provider::IdentityProvider;
 pub use invite_status::InviteStatus;
 pub use notification_event::NotificationEvent;

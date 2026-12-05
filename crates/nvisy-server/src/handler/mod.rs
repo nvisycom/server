@@ -122,6 +122,9 @@ fn public_routes() -> ApiRouter<ServiceState> {
         // Authorization header, so it is public; its single-use CSRF state guards
         // it.
         .merge(connection_oauth::public_routes())
+        // A certificate is verified by whoever it was handed to, who has no
+        // account: the reference printed on it is all they hold.
+        .merge(workspace_redactions::public_routes())
 }
 
 /// Returns an [`ApiRouter`] with all routes, over any application state `S` from

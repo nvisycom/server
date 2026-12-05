@@ -20,10 +20,10 @@ pub use constraint::{
     WorkspaceWebhookConstraints,
 };
 pub use enums::{
-    ActivityType, ApiTokenType, ConnectionType, DetectionStatus, DocumentKind, IdentityProvider,
-    InviteStatus, NotificationEvent, OutboxStatus, PolicyKind, ProviderType, ReviewEventKind,
-    ReviewStatus, SyncDeletionPolicy, SyncMode, SyncStatus, SyncTriggerType, WebhookEvent,
-    WebhookStatus, WorkspaceRole,
+    ActivityType, ApiTokenType, ConnectionType, DetectionStatus, DocumentKind, DocumentStage,
+    IdentityProvider, InviteStatus, NotificationEvent, OutboxStatus, PolicyKind, ProviderType,
+    ReviewEventKind, ReviewStatus, SyncDeletionPolicy, SyncMode, SyncStatus, SyncTriggerType,
+    WebhookEvent, WebhookStatus, WorkspaceRole,
 };
 pub use filtering::{
     DetectionFilter, DocumentFilter, DocumentReviewFilter, InviteFilter, MemberFilter,

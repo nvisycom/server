@@ -16,8 +16,6 @@ use crate::types::{ConnectionId, DetectionId, NotificationEvent, RedactionId};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MemberJoinedParams {
-    /// Id of the workspace the member joined.
-    pub workspace_id: Uuid,
     /// Id of the member's account.
     pub member_id: Uuid,
 }

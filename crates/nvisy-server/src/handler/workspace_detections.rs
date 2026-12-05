@@ -7,11 +7,6 @@
 //! many times. The streaming (SSE) and redaction actions stay here, loading a
 //! detection through the service.
 
-// Axum handlers take their dependencies as typed extractor arguments, so a
-// dependency-heavy handler exceeds the arg limit by construction; the signature
-// is fixed by the framework and cannot be bundled into a struct.
-#![allow(clippy::too_many_arguments)]
-
 use aide::axum::ApiRouter;
 use aide::transform::TransformOperation;
 use async_stream::stream;
@@ -53,6 +48,7 @@ fn detection_response(
         found.trigger.into(),
         found.documents,
         found.edits,
+        found.policies,
     )
 }
 
@@ -131,7 +127,7 @@ async fn list_workspace_detections(
 
     Ok(Json(WorkspaceDetectionsPage::from_cursor_page(
         page,
-        |row| WorkspaceDetectionSummary::from_row(row, WorkspaceRef::from(workspace)),
+        |listed| WorkspaceDetectionSummary::from_listed(listed, WorkspaceRef::from(workspace)),
     )))
 }
 
@@ -335,8 +331,6 @@ fn status_event(event: &DetectionStatusEvent) -> Event {
         detection_id = %path_params.detection_id,
     )
 )]
-// reason: long but cohesive; splitting adds no clarity.
-#[allow(clippy::too_many_lines)]
 async fn redact_detection(
     State(redactions): State<domain::WorkspaceRedactionService>,
     authz: Authorized<markers::RunRedactions>,

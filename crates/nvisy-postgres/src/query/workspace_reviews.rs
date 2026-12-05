@@ -17,12 +17,13 @@ use std::future::Future;
 use diesel::dsl::now;
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
+use jiff_diesel::Timestamp;
 use uuid::Uuid;
 
 use super::workspace_review_events::record_event;
 use crate::model::{
-    NewReviewAssignee, NewWorkspaceReview, UpdateWorkspaceReview, WorkspaceReview,
-    WorkspaceReviewApproval, WorkspaceReviewEvent,
+    NewReviewAssignee, NewWorkspaceReview, UpdateWorkspaceReview, WorkspaceRedaction,
+    WorkspaceReview, WorkspaceReviewApproval, WorkspaceReviewEvent,
 };
 use crate::types::{
     AccountRefRow, CursorPage, CursorPagination, DocumentReviewFilter, ReviewEventKind,
@@ -42,6 +43,23 @@ pub struct ReviewDetails {
     pub assignees: Vec<AccountRefRow>,
     /// The assignees' approvals, each naming the redaction it endorses, oldest
     /// first.
+    pub approvals: Vec<WorkspaceReviewApproval>,
+}
+
+/// What a document's live reviews say about one of its redactions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedactionReviewState {
+    /// Whether it is the output of the document's latest approved review.
+    pub approved: bool,
+    /// Whether the document's latest approved review has another live
+    /// redaction as its output, and reached its quorum after this one was
+    /// made.
+    pub superseded: bool,
+    /// Whether a review of the document awaits a decision: in review, changes
+    /// requested, or partially approved.
+    pub open: bool,
+    /// The approvals of it by the approved reviews that have it as their
+    /// output, oldest first. A review still short of its quorum adds none.
     pub approvals: Vec<WorkspaceReviewApproval>,
 }
 
@@ -144,6 +162,15 @@ pub trait WorkspaceReviewRepository {
         &mut self,
         review: WorkspaceReview,
     ) -> impl Future<Output = Result<ReviewDetails>> + Send;
+
+    /// What the live reviews of a redaction's document say about it, from the
+    /// document's stored state: whether the latest approved review approved
+    /// it, or another redaction after it was made, whether one awaits a
+    /// decision, and the approvals of the reviews that approved it.
+    fn redaction_review_state(
+        &mut self,
+        redaction: &WorkspaceRedaction,
+    ) -> impl Future<Output = Result<RedactionReviewState>> + Send;
 
     /// Submits (or resubmits) a review for review, moving it from `draft` or
     /// `changes_requested` to `in_review` and recording a `submitted` event. Locks
@@ -407,6 +434,64 @@ impl WorkspaceReviewRepository for PgConnection {
         details
             .pop()
             .ok_or_else(|| Error::unexpected("review details for one review came back empty"))
+    }
+
+    async fn redaction_review_state(
+        &mut self,
+        redaction: &WorkspaceRedaction,
+    ) -> Result<RedactionReviewState> {
+        use schema::{
+            workspace_detections as wd, workspace_document_states as states,
+            workspace_review_approvals as wrap, workspace_reviews as wr,
+        };
+
+        // Both reads share one snapshot, so a review reopened between them
+        // cannot leave the redaction approved with no approvals.
+        let (state, approvals) = self
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(async |conn| {
+                // The document's stored state holds its approved redaction. The
+                // detection is read even when deleted: its document is still the
+                // redaction's. A document with no state, a deleted one, has no review.
+                let state: Option<(Option<Uuid>, Option<Timestamp>, bool)> = wd::table
+                    .inner_join(states::table.on(states::document_id.eq(wd::input_document_id)))
+                    .filter(wd::id.eq(redaction.detection_id))
+                    .select((
+                        states::approved_redaction_id,
+                        states::approved_at,
+                        states::has_open_review,
+                    ))
+                    .first(conn)
+                    .await
+                    .optional()?;
+
+                // Only approvals that count: those of a review that reached its quorum
+                // with this redaction as its output.
+                let approvals = wrap::table
+                    .inner_join(wr::table.on(wr::id.eq(wrap::review_id)))
+                    .filter(wrap::redaction_id.eq(redaction.id))
+                    .filter(wr::deleted_at.is_null())
+                    .filter(wr::review_status.eq(ReviewStatus::Approved))
+                    .filter(wr::redaction_id.eq(redaction.id))
+                    .order((wrap::approved_at.asc(), wrap::account_id.asc()))
+                    .select(WorkspaceReviewApproval::as_select())
+                    .load(conn)
+                    .await?;
+                Ok::<_, Error>((state, approvals))
+            })
+            .await?;
+        let (approved_redaction_id, approved_at, open) = state.unwrap_or((None, None, false));
+        let approved = approved_redaction_id == Some(redaction.id);
+        let superseded = !approved && approved_at.is_some_and(|at| at > redaction.created_at);
+
+        Ok(RedactionReviewState {
+            approved,
+            superseded,
+            open,
+            approvals,
+        })
     }
 
     async fn rename_review(
@@ -1647,6 +1732,149 @@ mod tests {
             0,
             "the moved approval no longer counts for the other redaction"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_later_approval_of_another_redaction_supersedes_one() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let mut conn = db.client.get_connection().await?;
+        let first = conn
+            .find_redaction_in_workspace(seeded.workspace_id, fixture.redaction_id)
+            .await?
+            .expect("the seeded redaction");
+
+        let untouched = conn.redaction_review_state(&first).await?;
+        assert!(!untouched.approved && !untouched.superseded && !untouched.open);
+        assert_eq!(untouched.approvals, Vec::new());
+
+        let approve = async |conn: &mut PgConn, redaction_id| -> anyhow::Result<()> {
+            let review = conn
+                .create_review(NewWorkspaceReview::test(
+                    seeded.workspace_id,
+                    seeded.document_id,
+                    seeded.account_id,
+                ))
+                .await?;
+            conn.submit_review(review.id, seeded.account_id).await?;
+            conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
+                .await?;
+            assert!(conn.redaction_review_state(&first).await?.open);
+            conn.approve_review(review.id, seeded.account_id, 1, redaction_id)
+                .await?;
+            Ok(())
+        };
+
+        approve(&mut conn, first.id).await?;
+        let approved = conn.redaction_review_state(&first).await?;
+        assert!(approved.approved && !approved.superseded && !approved.open);
+        assert_eq!(approved.approvals.len(), 1);
+        assert_eq!(approved.approvals[0].account_id, seeded.account_id);
+
+        // A redaction made after the approval is not superseded by it.
+        let second = conn
+            .create_redaction(NewWorkspaceRedaction::test(
+                fixture.detection_id,
+                seeded.account_id,
+            ))
+            .await?;
+        let made_later = conn.redaction_review_state(&second).await?;
+        assert!(!made_later.approved && !made_later.superseded);
+
+        // Approving it supersedes the first.
+        approve(&mut conn, second.id).await?;
+        let replaced = conn.redaction_review_state(&first).await?;
+        assert!(!replaced.approved && replaced.superseded);
+        let replacing = conn.redaction_review_state(&second).await?;
+        assert!(replacing.approved && !replacing.superseded);
+
+        // Once the replacing redaction is deleted, it replaces nothing.
+        {
+            use diesel::prelude::*;
+            use diesel_async::RunQueryDsl;
+
+            use crate::schema::workspace_redactions::{self, dsl};
+            diesel::update(workspace_redactions::table.filter(dsl::id.eq(second.id)))
+                .set(dsl::deleted_at.eq(diesel::dsl::now))
+                .execute(&mut conn)
+                .await?;
+        }
+        assert!(!conn.redaction_review_state(&first).await?.superseded);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_latest_approval_wins() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let mut conn = db.client.get_connection().await?;
+        let first = conn
+            .find_redaction_in_workspace(seeded.workspace_id, fixture.redaction_id)
+            .await?
+            .expect("the seeded redaction");
+        let second = conn
+            .create_redaction(NewWorkspaceRedaction::test(
+                fixture.detection_id,
+                seeded.account_id,
+            ))
+            .await?;
+        let approve = async |conn: &mut PgConn, redaction_id| -> anyhow::Result<()> {
+            let review = conn
+                .create_review(NewWorkspaceReview::test(
+                    seeded.workspace_id,
+                    seeded.document_id,
+                    seeded.account_id,
+                ))
+                .await?;
+            conn.submit_review(review.id, seeded.account_id).await?;
+            conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
+                .await?;
+            conn.approve_review(review.id, seeded.account_id, 1, redaction_id)
+                .await?;
+            Ok(())
+        };
+
+        // The first, then the second, then the first again: the first stands,
+        // and only the second is superseded.
+        approve(&mut conn, first.id).await?;
+        approve(&mut conn, second.id).await?;
+        approve(&mut conn, first.id).await?;
+        let first_state = conn.redaction_review_state(&first).await?;
+        assert!(first_state.approved && !first_state.superseded);
+        let second_state = conn.redaction_review_state(&second).await?;
+        assert!(!second_state.approved && second_state.superseded);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_approval_short_of_its_quorum_does_not_count() -> anyhow::Result<()> {
+        let db = TestDatabase::start().await;
+        let fixture = db.seed_detection_and_redaction().await;
+        let seeded = fixture.seeded;
+        let mut conn = db.client.get_connection().await?;
+        let redaction = conn
+            .find_redaction_in_workspace(seeded.workspace_id, fixture.redaction_id)
+            .await?
+            .expect("the seeded redaction");
+        let review = conn
+            .create_review(NewWorkspaceReview::test(
+                seeded.workspace_id,
+                seeded.document_id,
+                seeded.account_id,
+            ))
+            .await?;
+        conn.submit_review(review.id, seeded.account_id).await?;
+        conn.add_assignee(review.id, seeded.account_id, seeded.account_id)
+            .await?;
+        conn.approve_review(review.id, seeded.account_id, 2, redaction.id)
+            .await?;
+
+        let state = conn.redaction_review_state(&redaction).await?;
+        assert!(state.open && !state.approved);
+        assert_eq!(state.approvals, Vec::new());
         Ok(())
     }
 

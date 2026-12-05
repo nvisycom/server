@@ -1,6 +1,6 @@
 //! Webhook delivery response types.
 
-use jiff::{Span, Timestamp};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -38,10 +38,10 @@ impl WebhookResponse {
         (200..300).contains(&self.status_code)
     }
 
-    /// Calculates the response time as a duration.
+    /// How long the endpoint took to respond.
     #[must_use]
-    pub fn duration(&self) -> Span {
-        self.started_at.until(self.finished_at).unwrap_or_default()
+    pub fn duration(&self) -> SignedDuration {
+        self.finished_at.duration_since(self.started_at)
     }
 }
 

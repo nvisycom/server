@@ -3,6 +3,9 @@
 
 DROP TABLE IF EXISTS workspace_invites;
 DROP TABLE IF EXISTS workspace_members;
+
+ALTER TABLE account_notifications DROP COLUMN IF EXISTS workspace_id;
+
 DROP TABLE IF EXISTS workspaces;
 
 DROP TYPE IF EXISTS INVITE_STATUS;

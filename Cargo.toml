@@ -47,7 +47,7 @@ debug = true
 # See for more details: https://github.com/rust-lang/cargo/issues/11329
 
 # Elide crates
-elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "4c0f1d8e078157ec7a2ed4ae9a2f86a9670f4190", default-features = false, features = [] }
+elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "eaa2922cbff411f5efd5f4b7dcf84fb70f039a70", default-features = false, features = [] }
 
 # Internal crates
 nvisy-core = { path = "./crates/nvisy-core", version = "0.1.0" }
@@ -110,6 +110,7 @@ aead-stream = { version = "0.6", features = ["alloc"] }
 hkdf = { version = "0.13", features = [] }
 sha2 = { version = "0.11", features = [] }
 hmac = { version = "0.13", features = [] }
+zeroize = { version = "1.9", features = [] }
 
 # Encoding
 base64 = { version = "0.23", features = [] }

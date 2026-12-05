@@ -19,6 +19,7 @@ mod workspace_detection_policy_versions;
 mod workspace_detections;
 mod workspace_document_exports;
 mod workspace_document_imports;
+mod workspace_document_states;
 mod workspace_documents;
 mod workspace_event_outbox;
 mod workspace_invites;
@@ -58,6 +59,7 @@ pub use workspace_detections::{
 };
 pub use workspace_document_exports::NewWorkspaceDocumentExport;
 pub use workspace_document_imports::NewWorkspaceDocumentImport;
+pub use workspace_document_states::WorkspaceDocumentState;
 pub use workspace_documents::{NewWorkspaceDocument, UpdateWorkspaceDocument, WorkspaceDocument};
 pub use workspace_event_outbox::{NewWorkspaceEventOutbox, WorkspaceEventOutbox};
 pub use workspace_invites::{NewWorkspaceInvite, UpdateWorkspaceInvite, WorkspaceInvite};

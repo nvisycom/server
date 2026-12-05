@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::domain::AccountNotificationService;
 use crate::extract::{AuthState, Json, Path, Query};
-use crate::handler::request::{AccountNotificationPathParams, CursorPagination};
+use crate::handler::request::{
+    AccountNotificationPathParams, AccountNotificationsQuery, CursorPagination,
+};
 use crate::handler::response::{
     AccountMarkedReadStatus, AccountNotification, AccountNotificationsPage, AccountUnreadStatus,
 };
@@ -26,7 +28,8 @@ use crate::service::{ServiceState, UnreadCountEvent};
 /// Tracing target for notification operations.
 const TRACING_TARGET: &str = "nvisy_server::handler::account_notifications";
 
-/// Lists notifications for the authenticated account.
+/// Lists notifications for the authenticated account, each naming its
+/// workspace, optionally only those about one workspace.
 ///
 /// A pure read: it does not change read status. The client marks notifications
 /// read explicitly via `POST /notifications/read/` (all) or
@@ -35,16 +38,22 @@ const TRACING_TARGET: &str = "nvisy_server::handler::account_notifications";
 async fn list_notifications(
     State(notifications): State<AccountNotificationService>,
     auth_state: AuthState,
+    Query(query): Query<AccountNotificationsQuery>,
     Query(pagination): Query<CursorPagination>,
 ) -> Result<Json<AccountNotificationsPage>> {
     tracing::debug!(target: TRACING_TARGET, "Listing notifications");
 
     let page = notifications
-        .list(auth_state.account_id, pagination.into_cursor())
+        .list(
+            auth_state.account_id,
+            query.workspace,
+            pagination.into_cursor(),
+        )
         .await?;
 
-    let response =
-        AccountNotificationsPage::from_cursor_page(page, |n| AccountNotification::from_model(&n));
+    let response = AccountNotificationsPage::from_cursor_page(page, |listed| {
+        AccountNotification::from_model(&listed)
+    });
 
     tracing::debug!(
         target: TRACING_TARGET,
@@ -59,21 +68,26 @@ fn list_notifications_docs(op: TransformOperation) -> TransformOperation {
     op.summary("List notifications")
         .description(
             "Returns the authenticated account's notifications, most recent \
-             first. Read-only — use POST /notifications/read/ or \
+             first, each naming the workspace it is about; `workspace` keeps \
+             only one workspace's. Read-only — use POST /notifications/read/ or \
              POST /notifications/{notificationId}/read/ to mark them read.",
         )
         .response::<200, Json<AccountNotificationsPage>>()
 }
 
-/// Returns the count of unread notifications for the authenticated account.
+/// Returns the count of unread notifications for the authenticated account,
+/// optionally only those about one workspace.
 #[tracing::instrument(skip_all)]
 async fn get_unread_status(
     State(notifications): State<AccountNotificationService>,
     auth_state: AuthState,
+    Query(query): Query<AccountNotificationsQuery>,
 ) -> Result<Json<AccountUnreadStatus>> {
     tracing::debug!(target: TRACING_TARGET, "Checking unread notifications count");
 
-    let unread_count = notifications.unread_count(auth_state.account_id).await?;
+    let unread_count = notifications
+        .unread_count(auth_state.account_id, query.workspace)
+        .await?;
 
     tracing::debug!(
         target: TRACING_TARGET,
@@ -86,7 +100,10 @@ async fn get_unread_status(
 
 fn get_unread_status_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Get unread notifications count")
-        .description("Returns the number of unread notifications for the authenticated account.")
+        .description(
+            "Returns the number of unread notifications for the authenticated \
+             account; `workspace` counts only one workspace's.",
+        )
         .response::<200, Json<AccountUnreadStatus>>()
 }
 
@@ -124,7 +141,7 @@ async fn stream_unread_status(
     // live would otherwise be missed until the next change.
     let mut updates = notifications.subscribe_unread(account_id).await?;
 
-    let current = notifications.unread_count(account_id).await?;
+    let current = notifications.unread_count(account_id, None).await?;
 
     let stream = stream! {
         // Emit the current count first so a client that connects between changes
@@ -156,7 +173,7 @@ async fn reread_unread_count(
     notifications: &AccountNotificationService,
     account_id: Uuid,
 ) -> Option<i64> {
-    match notifications.unread_count(account_id).await {
+    match notifications.unread_count(account_id, None).await {
         Ok(count) => Some(count),
         Err(err) => {
             tracing::debug!(target: TRACING_TARGET, error = %err, %account_id, "Failed to re-read unread count");
@@ -183,15 +200,19 @@ fn stream_unread_status_docs(op: TransformOperation) -> TransformOperation {
     )
 }
 
-/// Marks all of the authenticated account's unread notifications as read.
+/// Marks all of the authenticated account's unread notifications as read,
+/// optionally only those about one workspace.
 #[tracing::instrument(skip_all)]
 async fn mark_all_notifications_read(
     State(notifications): State<AccountNotificationService>,
     auth_state: AuthState,
+    Query(query): Query<AccountNotificationsQuery>,
 ) -> Result<Json<AccountMarkedReadStatus>> {
     tracing::debug!(target: TRACING_TARGET, "Marking all notifications as read");
 
-    let marked_read = notifications.mark_all_read(auth_state.account_id).await?;
+    let marked_read = notifications
+        .mark_all_read(auth_state.account_id, query.workspace)
+        .await?;
 
     Ok(Json(AccountMarkedReadStatus { marked_read }))
 }
@@ -200,7 +221,8 @@ fn mark_all_notifications_read_docs(op: TransformOperation) -> TransformOperatio
     op.summary("Mark all notifications as read")
         .description(
             "Marks every unread notification for the authenticated account as \
-             read and returns how many it marked.",
+             read (only one workspace's with `workspace`) and returns how many \
+             it marked.",
         )
         .response::<200, Json<AccountMarkedReadStatus>>()
         .response::<401, Json<ErrorResponse>>()

@@ -1,11 +1,14 @@
 //! Encryption key management.
 
+use std::fmt;
+
 use hkdf::Hkdf;
-use nvisy_core::Secret;
+use nvisy_core::REDACTED;
 #[cfg(test)]
 use rand::Rng;
 use sha2::Sha256;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::error::{CryptoError, CryptoResult};
 
@@ -17,11 +20,11 @@ const WORKSPACE_KEY_INFO: &[u8] = b"nvisy-workspace-encryption-key-v1";
 
 /// A 256-bit encryption key for XChaCha20-Poly1305.
 ///
-/// This type wraps the raw key bytes and provides safe construction methods.
-/// The key is stored in memory and should be handled carefully to avoid leaks.
-#[derive(Debug, Clone)]
+/// Its bytes are wiped when it, or any clone of it, is dropped, and its
+/// `Debug` output is [`REDACTED`].
+#[derive(Clone)]
 pub struct EncryptionKey {
-    bytes: Secret<[u8; KEY_SIZE]>,
+    bytes: Zeroizing<[u8; KEY_SIZE]>,
 }
 
 impl EncryptionKey {
@@ -31,30 +34,30 @@ impl EncryptionKey {
     ///
     /// Returns [`CryptoError::InvalidKeyLength`] if the slice is not exactly 32 bytes.
     pub fn from_bytes(bytes: &[u8]) -> CryptoResult<Self> {
-        let bytes: [u8; KEY_SIZE] = bytes
-            .try_into()
-            .map_err(|_| CryptoError::InvalidKeyLength)?;
-        Ok(Self {
-            bytes: Secret::new(bytes),
-        })
+        if bytes.len() != KEY_SIZE {
+            return Err(CryptoError::InvalidKeyLength);
+        }
+        // Copied straight into the wiped buffer, so no unwiped array of the
+        // key is left on the stack.
+        let mut key = Zeroizing::new([0u8; KEY_SIZE]);
+        key.copy_from_slice(bytes);
+        Ok(Self { bytes: key })
     }
 
     /// Generates a new random encryption key using a cryptographically secure RNG.
     #[cfg(test)]
     #[must_use]
     pub fn generate() -> Self {
-        let mut bytes = [0u8; KEY_SIZE];
-        rand::rng().fill_bytes(&mut bytes);
-        Self {
-            bytes: Secret::new(bytes),
-        }
+        let mut bytes = Zeroizing::new([0u8; KEY_SIZE]);
+        rand::rng().fill_bytes(bytes.as_mut());
+        Self { bytes }
     }
 
     /// Returns the raw key bytes.
     #[inline]
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; KEY_SIZE] {
-        self.bytes.expose()
+        &self.bytes
     }
 
     /// Derives a workspace-specific encryption key using HKDF-SHA256.
@@ -63,15 +66,21 @@ impl EncryptionKey {
     /// the master key with the workspace ID.
     #[must_use]
     pub fn derive_workspace_key(&self, workspace_id: Uuid) -> Self {
-        let hkdf = Hkdf::<Sha256>::new(Some(workspace_id.as_bytes()), self.bytes.expose());
+        let hkdf = Hkdf::<Sha256>::new(Some(workspace_id.as_bytes()), self.bytes.as_ref());
 
-        let mut derived_key = [0u8; KEY_SIZE];
-        hkdf.expand(WORKSPACE_KEY_INFO, &mut derived_key)
+        let mut bytes = Zeroizing::new([0u8; KEY_SIZE]);
+        hkdf.expand(WORKSPACE_KEY_INFO, bytes.as_mut())
             .expect("HKDF expand should not fail for 32-byte output");
 
-        Self {
-            bytes: Secret::new(derived_key),
-        }
+        Self { bytes }
+    }
+}
+
+impl fmt::Debug for EncryptionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptionKey")
+            .field("bytes", &REDACTED)
+            .finish()
     }
 }
 
@@ -86,21 +95,20 @@ impl TryFrom<&[u8]> for EncryptionKey {
 impl TryFrom<Vec<u8>> for EncryptionKey {
     type Error = CryptoError;
 
+    /// Reads the key from `bytes`, then wipes them.
     fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        Self::from_bytes(&bytes)
+        Self::from_bytes(&Zeroizing::new(bytes))
     }
 }
 
 impl AsRef<[u8]> for EncryptionKey {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.expose()
+        self.bytes.as_ref()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use nvisy_core::REDACTED;
-
     use super::*;
 
     #[test]

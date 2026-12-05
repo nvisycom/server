@@ -6,11 +6,6 @@
 //! here, loading a document through the service. All operations are secured with
 //! workspace-level authorization.
 
-// Axum handlers take their dependencies as typed extractor arguments, so a
-// dependency-heavy handler exceeds the arg limit by construction; the signature
-// is fixed by the framework and cannot be bundled into a struct.
-#![allow(clippy::too_many_arguments)]
-
 use std::io;
 use std::str::FromStr;
 
@@ -27,12 +22,13 @@ use tokio_util::io::ReaderStream;
 use crate::domain;
 use crate::extract::{Authorized, Json, Multipart, Path, Permission, Query, ValidateJson, markers};
 use crate::handler::request::{
-    CursorPagination, DeleteWorkspaceDocuments as DeleteDocumentsRequest, ListWorkspaceDocuments,
+    CountWorkspaceDocumentStages, CursorPagination,
+    DeleteWorkspaceDocuments as DeleteDocumentsRequest, ListWorkspaceDocuments,
     UpdateWorkspaceDocument, WorkspaceDocumentPathParams,
 };
 use crate::handler::response::{
-    self, WorkspaceDocument, WorkspaceDocumentDetails, WorkspaceDocuments, WorkspaceDocumentsPage,
-    WorkspaceRef,
+    self, WorkspaceDocumentDetails, WorkspaceDocumentStageCounts, WorkspaceDocumentSummary,
+    WorkspaceDocuments, WorkspaceDocumentsPage, WorkspaceRef,
 };
 use crate::handler::utility::DownloadDocs;
 use crate::middleware::UploadConfig;
@@ -61,13 +57,8 @@ async fn list_documents(
         )
         .await?;
 
-    let response = WorkspaceDocumentsPage::from_cursor_page(page, |wc| {
-        WorkspaceDocument::from_model(
-            wc.item.document,
-            &wc.item.blob,
-            WorkspaceRef::from(workspace),
-            wc.account.into(),
-        )
+    let response = WorkspaceDocumentsPage::from_cursor_page(page, |listed| {
+        WorkspaceDocumentSummary::from_listed(listed, WorkspaceRef::from(workspace))
     });
 
     tracing::debug!(
@@ -83,9 +74,33 @@ async fn list_documents(
 fn list_documents_docs(op: TransformOperation) -> TransformOperation {
     op.summary("List documents")
         .description(
-            "Lists documents in a workspace with cursor-based pagination. Use the `after` parameter with the `nextCursor` value from the response to fetch subsequent pages. Use `kind=original` or `kind=redacted` to filter by role, and `search` to find a display name or original filename. Pass `hash` (a hex SHA-256) to find documents with identical content — a non-empty result means the document already exists, so an upload can be skipped.",
+            "Lists documents in a workspace with cursor-based pagination. Use the `after` parameter with the `nextCursor` value from the response to fetch subsequent pages. Originals only unless `kind` says otherwise (`kind=redacted`, or both by repeating it); `search` finds a display name or original filename. Each original carries its `stage` in the workflow, whether it has a redaction, and its latest detection with its finding count and policies; repeat `stage` to list the originals at any of several stages. Pass `hash` (a hex SHA-256) to find documents with identical content — a non-empty result means the document already exists, so an upload can be skipped.",
         )
         .response::<200, Json<WorkspaceDocumentsPage>>()
+}
+
+/// Counts a workspace's originals by stage.
+#[tracing::instrument(skip_all)]
+async fn count_document_stages(
+    State(documents): State<domain::WorkspaceDocumentService>,
+    authz: Authorized<markers::ViewDocuments>,
+    Query(query): Query<CountWorkspaceDocumentStages>,
+) -> Result<Json<WorkspaceDocumentStageCounts>> {
+    tracing::debug!(target: TRACING_TARGET, "Counting document stages");
+
+    let counts = documents
+        .stage_counts(authz.workspace.id, query.into())
+        .await?;
+
+    Ok(Json(WorkspaceDocumentStageCounts::from_counts(counts)))
+}
+
+fn count_document_stages_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Count documents by stage")
+        .description(
+            "Counts the workspace's originals at each stage of the workflow, every stage present (zero when none is there). `search`, `formats`, and `modality` narrow what is counted as they narrow the documents list, so each stage's count is the total that listing it with the same filters pages through.",
+        )
+        .response::<200, Json<WorkspaceDocumentStageCounts>>()
 }
 
 /// Streams every document field of the multipart body to storage. Non-document
@@ -251,6 +266,7 @@ fn update_document_docs(op: TransformOperation) -> TransformOperation {
 )]
 async fn download_document(
     State(documents): State<domain::WorkspaceDocumentService>,
+    State(redactions): State<domain::WorkspaceRedactionService>,
     State(blobs): State<BlobStore>,
     State(crypto): State<CryptoService>,
     // Gate on document access before resolving the document, so a caller who
@@ -279,6 +295,9 @@ async fn download_document(
     };
 
     authz.require(permission)?;
+    if document.kind == DocumentKind::Redacted {
+        redactions.check_download(workspace.id, document.id).await?;
+    }
 
     let document_key = DocumentKey::from_str(&blob.storage_path).map_err(|err| {
         tracing::error!(
@@ -347,7 +366,11 @@ fn download_document_docs(op: TransformOperation) -> TransformOperation {
         .description(
             "Downloads a document by ID. Returns the document content as a binary stream. The required \
              permission depends on the document's kind: an original document needs \
-             DownloadOriginalDocuments, and a redacted output needs DownloadRedactedDocuments.",
+             DownloadOriginalDocuments, and a redacted output needs DownloadRedactedDocuments. \
+             Where the workspace gates downloads (`review.gateDownloads`), a redacted output \
+             downloads only once a review has approved the redaction that wrote it, and not once \
+             a review approved another redaction of the same document in its place: until then \
+             it is a 403.",
         )
         .download_response("The document content.", &["application/octet-stream"])
         .response::<403, Json<ErrorResponse>>()
@@ -436,6 +459,10 @@ pub fn routes(max_file_body_bytes: usize) -> ApiRouter<ServiceState> {
                 // hard limit.
                 .layer(DefaultBodyLimit::max(max_file_body_bytes))
                 .get_with(list_documents, list_documents_docs),
+        )
+        .api_route(
+            "/workspaces/{workspaceId}/documents/stages",
+            get_with(count_document_stages, count_document_stages_docs),
         )
         .api_route(
             "/workspaces/{workspaceId}/documents/delete",

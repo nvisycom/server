@@ -2,6 +2,7 @@
 
 mod account_api_tokens;
 mod account_identities;
+mod account_notifications;
 mod accounts;
 mod authentications;
 mod exports;
@@ -24,6 +25,7 @@ mod workspaces;
 
 pub use account_api_tokens::*;
 pub use account_identities::*;
+pub use account_notifications::*;
 pub use accounts::*;
 pub use authentications::*;
 pub use exports::*;

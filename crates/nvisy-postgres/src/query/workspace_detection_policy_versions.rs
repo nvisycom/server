@@ -11,7 +11,23 @@ use diesel_async::RunQueryDsl;
 use uuid::Uuid;
 
 use crate::model::DetectionPolicyVersion;
+use crate::types::PolicyKind;
 use crate::{PgConnection, Result, schema};
+
+/// A policy a detection ran under, at the version its analysis pinned.
+#[derive(Debug, Clone, PartialEq, Eq, Queryable)]
+pub struct DetectionPolicy {
+    /// The detection that ran under it.
+    pub detection_id: Uuid,
+    /// The policy.
+    pub policy_id: Uuid,
+    /// The policy's display name now. A derived policy's is its content hash.
+    pub display_name: String,
+    /// How the policy came to exist.
+    pub kind: PolicyKind,
+    /// The version the analysis ran, as the policy numbers it.
+    pub version_number: i32,
+}
 
 /// Repository for the detection policy-version pin table.
 pub trait DetectionPolicyVersionRepository {
@@ -32,6 +48,15 @@ pub trait DetectionPolicyVersionRepository {
         &mut self,
         detection_id: Uuid,
     ) -> impl Future<Output = Result<Vec<Uuid>>> + Send;
+
+    /// Lists the policies each of `detection_ids` ran under, at the versions
+    /// they pinned, ordered by detection, then by display name. A policy since
+    /// deleted is still listed; a detection whose analysis has not completed
+    /// pinned none.
+    fn list_detection_policies(
+        &mut self,
+        detection_ids: &[Uuid],
+    ) -> impl Future<Output = Result<Vec<DetectionPolicy>>> + Send;
 }
 
 impl DetectionPolicyVersionRepository for PgConnection {
@@ -69,6 +94,35 @@ impl DetectionPolicyVersionRepository for PgConnection {
         Ok(workspace_detection_policy_versions::table
             .filter(dsl::detection_id.eq(detection_id))
             .select(dsl::policy_version_id)
+            .load(self)
+            .await?)
+    }
+
+    async fn list_detection_policies(
+        &mut self,
+        detection_ids: &[Uuid],
+    ) -> Result<Vec<DetectionPolicy>> {
+        use schema::{
+            workspace_detection_policy_versions as pins, workspace_policies as policies,
+            workspace_policy_versions as versions,
+        };
+
+        if detection_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        Ok(pins::table
+            .inner_join(versions::table)
+            .inner_join(policies::table.on(policies::id.eq(versions::policy_id)))
+            .filter(pins::detection_id.eq_any(detection_ids))
+            .order((pins::detection_id, policies::display_name, policies::id))
+            .select((
+                pins::detection_id,
+                policies::id,
+                policies::display_name,
+                policies::kind,
+                versions::version_number,
+            ))
             .load(self)
             .await?)
     }
@@ -128,6 +182,20 @@ mod tests {
         let mut expected = vec![first.version.id, second.version.id];
         expected.sort();
         assert_eq!(pinned, expected);
+
+        // Each pinned policy lists with its version, and no other detection's.
+        let listed = conn.list_detection_policies(&[detection.id]).await?;
+        let mut policies: Vec<_> = listed.iter().map(|policy| policy.policy_id).collect();
+        policies.sort();
+        let mut expected = vec![first.policy.id, second.policy.id];
+        expected.sort();
+        assert_eq!(policies, expected);
+        assert!(
+            listed
+                .iter()
+                .all(|policy| policy.detection_id == detection.id)
+        );
+        assert!(listed.iter().all(|policy| policy.version_number == 1));
 
         // Recording again is idempotent (no duplicate-key error).
         conn.record_detection_policy_versions(detection.id, &[first.version.id])
