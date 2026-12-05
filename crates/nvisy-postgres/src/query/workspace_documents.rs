@@ -13,6 +13,8 @@
 
 use std::future::Future;
 
+use diesel::dsl::{Eq, InnerJoin, IntoBoxed, LeftJoin, LeftJoinOn, Nullable};
+use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use pgtrgm::expression_methods::TrgmExpressionMethods;
@@ -24,9 +26,12 @@ use crate::model::{
 };
 use crate::query::search::ilike_contains;
 use crate::query::workspace_blobs::WorkspaceBlobRepository;
+use crate::schema::{
+    accounts, workspace_blobs, workspace_detections, workspace_document_states, workspace_documents,
+};
 use crate::types::{
-    AccountRefRow, CursorPage, CursorPagination, DocumentFilter, DocumentKind, TimeCursor,
-    WithAccountRef, keyset, total,
+    AccountRefRow, CursorPage, CursorPagination, DocumentFilter, DocumentKind, DocumentStage,
+    TimeCursor, WithAccountRef, keyset, total,
 };
 use crate::{Error, PgConnection, Result, schema};
 
@@ -193,6 +198,14 @@ pub trait WorkspaceDocumentRepository {
         &mut self,
         document_id: Uuid,
     ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Counts the originals in a workspace that `filter` keeps, by stage. A
+    /// stage no document is at is left out.
+    fn count_workspace_documents_by_stage(
+        &mut self,
+        workspace_id: Uuid,
+        filter: DocumentFilter,
+    ) -> impl Future<Output = Result<Vec<(DocumentStage, i64)>>> + Send;
 
     /// Lists all documents in a workspace with cursor pagination and optional
     /// filtering, each with its state and latest detection, and paired with the
@@ -536,69 +549,9 @@ impl WorkspaceDocumentRepository for PgConnection {
         filter: DocumentFilter,
     ) -> Result<CursorPage<WithAccountRef<ListedDocument>>> {
         use schema::workspace_documents::dsl;
-        use schema::{
-            accounts, workspace_blobs, workspace_detections, workspace_document_states as states,
-            workspace_documents,
-        };
+        use schema::{workspace_detections, workspace_document_states as states};
 
-        // Precompute filter values
-        let search_term = filter.search.clone();
-        let extensions = filter.extensions.clone();
-        let hash = filter.hash.clone();
-        let stages = filter.stages.clone();
-
-        // The scoped builder (filters shared by the count and the page). Content
-        // identity (extension, hash) lives on the blob, so the builder joins each
-        // document to its blob; the join must apply to both the count and the page
-        // or they disagree.
-        let scoped = || {
-            let mut query = workspace_documents::table
-                .inner_join(accounts::table)
-                .inner_join(workspace_blobs::table)
-                .left_join(states::table)
-                .left_join(
-                    workspace_detections::table
-                        .on(states::latest_detection_id.eq(workspace_detections::id.nullable())),
-                )
-                .filter(dsl::workspace_id.eq(workspace_id))
-                .filter(dsl::deleted_at.is_null())
-                .into_boxed();
-
-            if let Some(ref kinds) = filter.kinds {
-                query = query.filter(dsl::kind.eq_any(kinds));
-            }
-
-            // A redacted document has no stage, so a stage constraint never
-            // matches one.
-            if let Some(ref stages) = stages {
-                query = query.filter(states::stage.nullable().eq_any(stages));
-            }
-
-            // Hybrid name search: ILIKE substring (works for short queries) OR
-            // trigram similarity (typo tolerance); both served by the trgm index.
-            if let Some(ref term) = search_term {
-                query = query.filter(
-                    dsl::display_name
-                        .ilike(ilike_contains(term))
-                        .or(dsl::display_name.trgm_similar_to(term))
-                        .or(dsl::original_filename.ilike(ilike_contains(term))),
-                );
-            }
-
-            // Apply the extension constraint. A present-but-empty set matches
-            // nothing (an active facet with no members), so apply whenever `Some`.
-            if let Some(ref extensions) = extensions {
-                query = query.filter(dsl::file_extension.eq_any(extensions));
-            }
-
-            // Apply the exact content-hash constraint (dedup lookup).
-            if let Some(ref hash) = hash {
-                query = query.filter(workspace_blobs::content_hash.eq(hash));
-            }
-
-            query
-        };
-
+        let scoped = || listed(workspace_id, &filter);
         let total = total!(pagination, self, scoped().count());
 
         let after = pagination.after_pair();
@@ -640,6 +593,26 @@ impl WorkspaceDocumentRepository for PgConnection {
         Ok(CursorPage::new(items, total, pagination.limit, |wc| {
             TimeCursor::new(wc.item.document.created_at, wc.item.document.id)
         }))
+    }
+
+    async fn count_workspace_documents_by_stage(
+        &mut self,
+        workspace_id: Uuid,
+        filter: DocumentFilter,
+    ) -> Result<Vec<(DocumentStage, i64)>> {
+        use diesel::dsl::count_star;
+        use schema::workspace_document_states as states;
+        use schema::workspace_documents::dsl;
+
+        // Only originals have a state, so the states of the listed documents
+        // are the originals the filter keeps.
+        let listed_ids = listed(workspace_id, &filter).select(dsl::id);
+        Ok(states::table
+            .filter(states::document_id.eq_any(listed_ids))
+            .group_by(states::stage)
+            .select((states::stage, count_star()))
+            .load(self)
+            .await?)
     }
 
     async fn delete_documents_in_workspace(
@@ -689,6 +662,73 @@ impl WorkspaceDocumentRepository for PgConnection {
 
         Ok(deleted)
     }
+}
+
+/// What a document list reads from: each document with its creator and blob,
+/// and its state and latest detection when it has them.
+type ListedSource = LeftJoinOn<
+    LeftJoin<
+        InnerJoin<InnerJoin<workspace_documents::table, accounts::table>, workspace_blobs::table>,
+        workspace_document_states::table,
+    >,
+    workspace_detections::table,
+    Eq<workspace_document_states::latest_detection_id, Nullable<workspace_detections::id>>,
+>;
+
+/// The live documents of `workspace_id` that `filter` keeps, joined to their
+/// creators, blobs, states and latest detections. The list, its total and the
+/// stage counts all read through it, so they agree.
+fn listed(workspace_id: Uuid, filter: &DocumentFilter) -> IntoBoxed<'_, ListedSource, Pg> {
+    use schema::workspace_document_states as states;
+    use schema::workspace_documents::dsl;
+
+    // Content identity (extension, hash) lives on the blob, so each document
+    // joins its blob.
+    let mut query = workspace_documents::table
+        .inner_join(accounts::table)
+        .inner_join(workspace_blobs::table)
+        .left_join(states::table)
+        .left_join(
+            workspace_detections::table
+                .on(states::latest_detection_id.eq(workspace_detections::id.nullable())),
+        )
+        .filter(dsl::workspace_id.eq(workspace_id))
+        .filter(dsl::deleted_at.is_null())
+        .into_boxed();
+
+    if let Some(kinds) = &filter.kinds {
+        query = query.filter(dsl::kind.eq_any(kinds));
+    }
+
+    // A redacted document has no stage, so a stage constraint never matches
+    // one.
+    if let Some(stages) = &filter.stages {
+        query = query.filter(states::stage.nullable().eq_any(stages));
+    }
+
+    // Hybrid name search: ILIKE substring (works for short queries) OR trigram
+    // similarity (typo tolerance); both served by the trgm index.
+    if let Some(term) = &filter.search {
+        query = query.filter(
+            dsl::display_name
+                .ilike(ilike_contains(term))
+                .or(dsl::display_name.trgm_similar_to(term))
+                .or(dsl::original_filename.ilike(ilike_contains(term))),
+        );
+    }
+
+    // A present-but-empty extension set matches nothing (an active facet with
+    // no members), so it applies whenever `Some`.
+    if let Some(extensions) = &filter.extensions {
+        query = query.filter(dsl::file_extension.eq_any(extensions));
+    }
+
+    // The exact content hash (dedup lookup).
+    if let Some(hash) = &filter.hash {
+        query = query.filter(workspace_blobs::content_hash.eq(hash));
+    }
+
+    query
 }
 
 #[cfg(test)]
@@ -940,6 +980,63 @@ mod tests {
             listed_stage(&mut conn, seeded.workspace_id, None).await?,
             Some(Some(DocumentStage::Uploaded))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stage_counts_cover_every_original_the_filter_keeps() -> anyhow::Result<()> {
+        use crate::model::NewWorkspaceDetection;
+        use crate::query::WorkspaceDetectionRepository;
+
+        let db = TestDatabase::start().await;
+        let seeded = db.seed_account_and_workspace().await;
+        let workspace = seeded.workspace_id;
+        let mut conn = db.client.get_connection().await?;
+        let mut upload = async |name: &str| -> anyhow::Result<WorkspaceDocument> {
+            let mut document =
+                NewWorkspaceDocument::test(workspace, seeded.account_id, Uuid::nil());
+            document.display_name = Some(name.to_owned());
+            Ok(conn
+                .create_workspace_document(document, NewBlob::test(workspace))
+                .await?)
+        };
+
+        // Two uploaded originals, one detecting, and a redacted output, which
+        // has no stage.
+        upload("alpha").await?;
+        upload("beta").await?;
+        let detecting = upload("gamma").await?;
+        let mut output = NewWorkspaceDocument::test(workspace, seeded.account_id, Uuid::nil());
+        output.kind = Some(DocumentKind::Redacted);
+        conn.create_workspace_document(output, NewBlob::test(workspace))
+            .await?;
+        conn.create_workspace_detection(NewWorkspaceDetection::test(
+            workspace,
+            seeded.account_id,
+            detecting.id,
+        ))
+        .await?;
+
+        let mut counts = conn
+            .count_workspace_documents_by_stage(workspace, DocumentFilter::default())
+            .await?;
+        counts.sort_by_key(|&(_, count)| -count);
+        assert_eq!(
+            counts,
+            [(DocumentStage::Uploaded, 2), (DocumentStage::Detecting, 1)]
+        );
+
+        // The filter narrows them as it narrows the list.
+        let counts = conn
+            .count_workspace_documents_by_stage(
+                workspace,
+                DocumentFilter {
+                    search: Some("alpha".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(counts, [(DocumentStage::Uploaded, 1)]);
         Ok(())
     }
 

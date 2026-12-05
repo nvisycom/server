@@ -22,12 +22,13 @@ use tokio_util::io::ReaderStream;
 use crate::domain;
 use crate::extract::{Authorized, Json, Multipart, Path, Permission, Query, ValidateJson, markers};
 use crate::handler::request::{
-    CursorPagination, DeleteWorkspaceDocuments as DeleteDocumentsRequest, ListWorkspaceDocuments,
+    CountWorkspaceDocumentStages, CursorPagination,
+    DeleteWorkspaceDocuments as DeleteDocumentsRequest, ListWorkspaceDocuments,
     UpdateWorkspaceDocument, WorkspaceDocumentPathParams,
 };
 use crate::handler::response::{
-    self, WorkspaceDocumentDetails, WorkspaceDocumentSummary, WorkspaceDocuments,
-    WorkspaceDocumentsPage, WorkspaceRef,
+    self, WorkspaceDocumentDetails, WorkspaceDocumentStageCounts, WorkspaceDocumentSummary,
+    WorkspaceDocuments, WorkspaceDocumentsPage, WorkspaceRef,
 };
 use crate::handler::utility::DownloadDocs;
 use crate::middleware::UploadConfig;
@@ -76,6 +77,30 @@ fn list_documents_docs(op: TransformOperation) -> TransformOperation {
             "Lists documents in a workspace with cursor-based pagination. Use the `after` parameter with the `nextCursor` value from the response to fetch subsequent pages. Originals only unless `kind` says otherwise (`kind=redacted`, or both by repeating it); `search` finds a display name or original filename. Each original carries its `stage` in the workflow, whether it has a redaction, and its latest detection with its finding count and policies; repeat `stage` to list the originals at any of several stages. Pass `hash` (a hex SHA-256) to find documents with identical content — a non-empty result means the document already exists, so an upload can be skipped.",
         )
         .response::<200, Json<WorkspaceDocumentsPage>>()
+}
+
+/// Counts a workspace's originals by stage.
+#[tracing::instrument(skip_all)]
+async fn count_document_stages(
+    State(documents): State<domain::WorkspaceDocumentService>,
+    authz: Authorized<markers::ViewDocuments>,
+    Query(query): Query<CountWorkspaceDocumentStages>,
+) -> Result<Json<WorkspaceDocumentStageCounts>> {
+    tracing::debug!(target: TRACING_TARGET, "Counting document stages");
+
+    let counts = documents
+        .stage_counts(authz.workspace.id, query.into())
+        .await?;
+
+    Ok(Json(WorkspaceDocumentStageCounts::from_counts(counts)))
+}
+
+fn count_document_stages_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Count documents by stage")
+        .description(
+            "Counts the workspace's originals at each stage of the workflow, every stage present (zero when none is there). `search`, `formats`, and `modality` narrow what is counted as they narrow the documents list, so each stage's count is the total that listing it with the same filters pages through.",
+        )
+        .response::<200, Json<WorkspaceDocumentStageCounts>>()
 }
 
 /// Streams every document field of the multipart body to storage. Non-document
@@ -434,6 +459,10 @@ pub fn routes(max_file_body_bytes: usize) -> ApiRouter<ServiceState> {
                 // hard limit.
                 .layer(DefaultBodyLimit::max(max_file_body_bytes))
                 .get_with(list_documents, list_documents_docs),
+        )
+        .api_route(
+            "/workspaces/{workspaceId}/documents/stages",
+            get_with(count_document_stages, count_document_stages_docs),
         )
         .api_route(
             "/workspaces/{workspaceId}/documents/delete",

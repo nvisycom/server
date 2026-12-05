@@ -164,19 +164,13 @@ impl WorkspaceRedactionService {
             .await?
             .ok_or_else(Error::document_content_gone)?;
 
-        // The detection's base analysis blob, loaded to seed the working audit.
-        // A completed detection with a NULL pointer had its bytes reclaimed (404);
-        // an incomplete one has no analysis yet (409).
-        let audit_blob_id = detection.audit_blob_id.ok_or_else(|| {
-            if detection.status.is_complete() {
-                ErrorKind::NotFound.with_message("The analysis for this detection has been deleted")
-            } else {
-                ErrorKind::Conflict.with_message("Detection has no analysis yet")
-            }
-        })?;
-        let audit_blob = conn.find_blob_by_id(audit_blob_id).await?.ok_or_else(|| {
-            ErrorKind::NotFound.with_message("The analysis for this detection has been deleted")
-        })?;
+        // The detection's base analysis blob, loaded to seed the working audit:
+        // a 404 once reclaimed or past its retention, as the analysis endpoint
+        // answers.
+        let audit_blob = self
+            .reader
+            .resolve_audit_blob(&mut conn, &detection)
+            .await?;
         let edits = detection_decisions::decode(
             conn.list_detection_edits(detection.id)
                 .await?

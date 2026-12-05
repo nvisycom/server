@@ -342,6 +342,18 @@ DECLARE
     redacted           BOOLEAN;
     current_stage      DOCUMENT_STAGE;
 BEGIN
+    -- Refreshes of one document run one at a time, each after the last has
+    -- committed: every statement below takes a fresh snapshot, so it sees the
+    -- reviews, detections, and redactions another transaction just wrote
+    -- instead of overwriting its result with an older one. NO KEY UPDATE, not
+    -- UPDATE: it does not conflict with the KEY SHARE lock a new detection or
+    -- review takes on the document through its foreign key, so two of those
+    -- inserted at once do not deadlock here.
+    PERFORM 1
+    FROM workspace_documents d
+    WHERE d.id = p_document_id
+    FOR NO KEY UPDATE;
+
     IF NOT EXISTS (
         SELECT 1
         FROM workspace_documents d

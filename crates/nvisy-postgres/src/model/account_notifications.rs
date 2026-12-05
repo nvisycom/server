@@ -26,6 +26,8 @@ pub struct AccountNotification {
     pub created_at: Timestamp,
     /// Optional expiration timestamp.
     pub expires_at: Option<Timestamp>,
+    /// Workspace the notification is about.
+    pub workspace_id: Uuid,
 }
 
 /// Data for creating a new account notification.
@@ -36,6 +38,8 @@ pub struct AccountNotification {
 pub struct NewAccountNotification {
     /// Account ID.
     pub account_id: Uuid,
+    /// Workspace the notification is about.
+    pub workspace_id: Uuid,
     /// Notification type; the client-side localization key.
     pub notify_type: NotificationEvent,
     /// The self-describing tagged payload (its `type` tag + params).
@@ -45,19 +49,19 @@ pub struct NewAccountNotification {
 }
 
 impl NewAccountNotification {
-    /// A minimal `member.joined` notification for `account_id`, unread and
-    /// non-expiring, for tests.
+    /// A minimal `member.joined` notification for `account_id` in
+    /// `workspace_id`, unread and non-expiring, for tests.
     #[cfg(any(feature = "test_util", test))]
-    pub fn test(account_id: Uuid) -> Self {
+    pub fn test(account_id: Uuid, workspace_id: Uuid) -> Self {
         use crate::types::{MemberJoinedParams, NotificationPayload};
 
         let payload = NotificationPayload::MemberJoined(MemberJoinedParams {
-            workspace_id: Uuid::now_v7(),
             member_id: Uuid::now_v7(),
         });
         let (notify_type, params) = payload.into_stored();
         Self {
             account_id,
+            workspace_id,
             notify_type,
             params,
             expires_at: None,

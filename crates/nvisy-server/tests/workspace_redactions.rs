@@ -555,6 +555,28 @@ async fn the_document_list_shows_where_each_original_stands() {
     assert!(both.iter().any(|document| document["stage"].is_null()));
     assert_eq!(list("?stage=redacted&stage=approved").await.len(), 1);
     assert_eq!(list("?stage=detected").await.len(), 0);
+
+    // The stage counts cover every original, each stage present.
+    let counts = async |query: &str| -> Value {
+        app.server()
+            .get(&format!("/workspaces/{workspace}/documents/stages{query}"))
+            .authorization_bearer(&owner.jwt)
+            .await
+            .json()
+    };
+    assert_eq!(
+        counts("").await,
+        json!({
+            "uploaded": 0,
+            "detecting": 0,
+            "failed": 0,
+            "detected": 0,
+            "redacted": 1,
+            "inReview": 0,
+            "approved": 0,
+        })
+    );
+    assert_eq!(counts("?search=no-such-file").await["redacted"], 0);
 }
 
 #[tokio::test]
@@ -591,4 +613,48 @@ async fn a_detection_names_the_policies_it_ran_under() {
         .find(|item| item["id"] == detection["id"])
         .expect("the detection in the list");
     assert_eq!(listed["policies"], detection["policies"]);
+}
+
+#[tokio::test]
+async fn a_notification_names_its_workspace() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    detect(&app, workspace, &owner, &document).await;
+    let get = async |path: &str| -> Value {
+        app.server()
+            .get(path)
+            .authorization_bearer(&owner.jwt)
+            .await
+            .json()
+    };
+
+    // The detection's completion is told to whoever ran it, once its event is
+    // delivered.
+    let mut items = Vec::new();
+    for _ in 0..40 {
+        items = get("/notifications").await["items"]
+            .as_array()
+            .expect("the notifications")
+            .clone();
+        if !items.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let notification = items.first().expect("the detection's notification");
+    assert_eq!(notification["workspaceId"], workspace.to_string());
+    assert!(notification["workspaceHandle"].is_string());
+
+    // A workspace scopes the list and the unread count.
+    let here = get(&format!("/notifications?workspace={workspace}")).await;
+    assert_eq!(here["items"].as_array().map(Vec::len), Some(items.len()));
+    let elsewhere = Uuid::now_v7();
+    let there = get(&format!("/notifications?workspace={elsewhere}")).await;
+    assert_eq!(there["items"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        get(&format!("/notifications/unread?workspace={elsewhere}")).await["unreadCount"],
+        0
+    );
 }

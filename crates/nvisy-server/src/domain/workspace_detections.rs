@@ -32,7 +32,7 @@ use nvisy_postgres::query::{
 use nvisy_postgres::types::{
     AccountRefRow, CursorPage, CursorPagination, DetectionFilter, DetectionStatus, Json, TimeCursor,
 };
-use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
+use nvisy_postgres::{AsyncConnection, PgClient, PgConn, PgConnection};
 use uuid::Uuid;
 
 use crate::domain::detection_decisions;
@@ -234,11 +234,20 @@ impl WorkspaceDetectionService {
         pagination: CursorPagination<TimeCursor>,
         filter: &DetectionFilter,
     ) -> Result<CursorPage<WithPolicies<DetectionListRow>>> {
+        // One snapshot, so a detection's policies match the status it lists
+        // with: none until its analysis has committed.
         let mut conn = self.postgres.get_connection().await?;
-        let page = conn
-            .cursor_list_workspace_detections(workspace_id, pagination, filter)
-            .await?;
-        with_policies(&mut conn, page, |row| Some(row.detection.id)).await
+        Ok(conn
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(async |conn| {
+                let page = conn
+                    .cursor_list_workspace_detections(workspace_id, pagination, filter)
+                    .await?;
+                with_policies(conn, page, |row| Some(row.detection.id)).await
+            })
+            .await?)
     }
 
     /// Lists a workspace's detection trees using the detection filters
@@ -638,16 +647,17 @@ async fn found_detection(
 }
 
 /// Pairs each row of `page` with the policies its detection, named by
-/// `detection_of`, ran under, in one query for the whole page.
+/// `detection_of`, ran under, in one query for the whole page. Run it in the
+/// transaction that read the page, so the two agree.
 ///
 /// # Errors
 ///
 /// - A database error if the query fails.
 pub(crate) async fn with_policies<T>(
-    conn: &mut PgConn,
+    conn: &mut PgConnection,
     page: CursorPage<T>,
     detection_of: impl Fn(&T) -> Option<Uuid>,
-) -> Result<CursorPage<WithPolicies<T>>> {
+) -> nvisy_postgres::Result<CursorPage<WithPolicies<T>>> {
     let ids: Vec<Uuid> = page.items.iter().filter_map(&detection_of).collect();
     let mut policies: HashMap<Uuid, Vec<DetectionPolicy>> = HashMap::new();
     for policy in conn.list_detection_policies(&ids).await? {

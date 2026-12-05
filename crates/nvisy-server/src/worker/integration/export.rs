@@ -41,10 +41,11 @@ const EXPORT_PREFIX_REDACTED: &str = "redacted/";
 /// Object-store key prefix for manually exported files.
 const EXPORT_PREFIX_SELECTED: &str = "exports/";
 
-/// Keeps the files among `files` that may leave the workspace: every original,
-/// and, where the workspace gates downloads, only the redacted files whose
-/// redaction a review approved and no later approval replaced. Each one held
-/// back is logged and dropped.
+/// Keeps the files among `files` that may leave the workspace as the batch is
+/// selected: every original, and, where the workspace gates downloads, only the
+/// redacted files whose redaction a review approved and no later approval
+/// replaced. Each one held back is logged and dropped. Each upload checks its
+/// file again as it starts.
 async fn released(
     conn: &mut PgConn,
     workspace_id: Uuid,
@@ -214,12 +215,20 @@ impl Exporter {
                 let exported = self
                     .export_one(source, connection, &file.document, &file.blob, &remote_key)
                     .await;
-                if let Err(err) = &exported {
-                    tracing::warn!(
+                match &exported {
+                    // A redacted file a review stopped releasing is held back,
+                    // not failed.
+                    Err(err) if err.kind() == ErrorKind::Forbidden => tracing::debug!(
+                        target: TRACING_TARGET,
+                        file_id = %file.document.id,
+                        "Holding back a redacted file no review has released",
+                    ),
+                    Err(err) => tracing::warn!(
                         target: TRACING_TARGET,
                         file_id = %file.document.id, error = %err,
                         "Skipping file that failed to export",
-                    );
+                    ),
+                    Ok(()) => {}
                 }
                 exported.is_ok()
             })
@@ -233,6 +242,8 @@ impl Exporter {
     /// Streams the file's bytes from the files store, decrypts them, and uploads
     /// them to the external store. On success the export is recorded so a
     /// scheduled redacted export never re-pushes a file already exported here.
+    /// A redacted file the workspace's review gate no longer releases is
+    /// refused before any bytes move, and left unrecorded for a later run.
     #[tracing::instrument(
         name = "sync.export_one",
         skip_all,
@@ -247,6 +258,23 @@ impl Exporter {
         remote_key: &str,
     ) -> Result<()> {
         tracing::debug!(target: TRACING_TARGET, "Exporting file to connection");
+
+        // The batch was filtered when it was selected; an approval since then
+        // may have replaced this file, so it is checked again as it leaves.
+        if document.kind == DocumentKind::Redacted {
+            let mut conn = self.infra.postgres.get_connection().await?;
+            if review_settings(&mut conn, connection.workspace_id)
+                .await?
+                .gate_downloads
+                && conn
+                    .list_approved_outputs(connection.workspace_id, &[document.id])
+                    .await?
+                    .is_empty()
+            {
+                return Err(ErrorKind::Forbidden
+                    .with_message("No review releases this redacted file any longer"));
+            }
+        }
 
         let file_key = DocumentKey::from_str(&blob.storage_path).map_err(|err| {
             ErrorKind::InternalServerError

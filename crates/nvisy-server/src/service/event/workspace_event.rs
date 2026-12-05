@@ -169,7 +169,6 @@ impl EventKind for MemberAdded {
                 exclude: Some(self.member_id),
             },
             payload: NotificationPayload::MemberJoined(MemberJoinedParams {
-                workspace_id: self.workspace_id,
                 member_id: self.member_id,
             }),
         }]

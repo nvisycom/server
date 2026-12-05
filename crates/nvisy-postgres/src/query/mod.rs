@@ -41,7 +41,7 @@ pub use account_api_tokens::AccountApiTokenRepository;
 pub use account_identities::{
     AccountIdentityRepository, DeleteIdentityOutcome, LinkIdentityOutcome,
 };
-pub use account_notifications::AccountNotificationRepository;
+pub use account_notifications::{AccountNotificationRepository, ListedNotification};
 pub use accounts::AccountRepository;
 pub use analytics::{
     AnalyticsSnapshot, DetectionDayPoint, DetectionDurations, DetectionStatusCount, StorageByKind,

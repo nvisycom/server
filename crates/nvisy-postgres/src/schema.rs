@@ -154,6 +154,7 @@ diesel::table! {
         params -> Jsonb,
         created_at -> Timestamptz,
         expires_at -> Nullable<Timestamptz>,
+        workspace_id -> Uuid,
     }
 }
 
@@ -649,6 +650,7 @@ diesel::table! {
 diesel::joinable!(account_api_tokens -> accounts (account_id));
 diesel::joinable!(account_identities -> accounts (account_id));
 diesel::joinable!(account_notifications -> accounts (account_id));
+diesel::joinable!(account_notifications -> workspaces (workspace_id));
 diesel::joinable!(workspace_activities -> accounts (account_id));
 diesel::joinable!(workspace_activities -> workspaces (workspace_id));
 diesel::joinable!(workspace_assistant_jobs -> workspace_review_comments (comment_id));

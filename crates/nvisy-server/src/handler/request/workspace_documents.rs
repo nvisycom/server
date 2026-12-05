@@ -153,6 +153,41 @@ impl From<ListWorkspaceDocuments> for ListDocumentsInput {
     }
 }
 
+/// Query parameters for counting a workspace's originals by stage: the list's
+/// filters that narrow which documents are counted.
+#[must_use]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CountWorkspaceDocumentStages {
+    /// Search the display name or original filename (case-insensitive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// Filter by file extension. Each entry expands to its format's full
+    /// extension set (so `jpg` also matches `jpeg`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formats: Option<Vec<FormatToken>>,
+    /// Filter by modality (`text`, `tabular`, `image`, `audio`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modality: Option<Vec<ModalityToken>>,
+}
+
+impl From<CountWorkspaceDocumentStages> for ListDocumentsInput {
+    fn from(query: CountWorkspaceDocumentStages) -> Self {
+        ListDocumentsInput {
+            kinds: Some(vec![DocumentKind::Original]),
+            stages: None,
+            search: query.search,
+            formats: query
+                .formats
+                .map(|t| t.into_iter().map(Into::into).collect()),
+            modality: query
+                .modality
+                .map(|t| t.into_iter().map(Into::into).collect()),
+            hash: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,6 +11,58 @@ use uuid::Uuid;
 use super::{AccountRef, Page, WorkspaceDetectionPolicy, WorkspaceRef};
 use crate::domain::output::WithPolicies;
 
+/// How many of a workspace's originals stand at each stage.
+#[must_use]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema
+)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDocumentStageCounts {
+    /// Originals with no live detection.
+    pub uploaded: i64,
+    /// Originals whose latest detection has not finished.
+    pub detecting: i64,
+    /// Originals whose latest detection failed.
+    pub failed: i64,
+    /// Originals detected, with nothing further.
+    pub detected: i64,
+    /// Originals whose latest detection has a live redaction.
+    pub redacted: i64,
+    /// Originals with a review awaiting a decision.
+    pub in_review: i64,
+    /// Originals whose latest approved review approved a live redaction.
+    pub approved: i64,
+}
+
+impl WorkspaceDocumentStageCounts {
+    /// Builds the counts from each stage's count; a stage left out counts
+    /// none.
+    pub fn from_counts(counts: impl IntoIterator<Item = (DocumentStage, i64)>) -> Self {
+        let mut stages = Self::default();
+        for (stage, count) in counts {
+            let slot = match stage {
+                DocumentStage::Uploaded => &mut stages.uploaded,
+                DocumentStage::Detecting => &mut stages.detecting,
+                DocumentStage::Failed => &mut stages.failed,
+                DocumentStage::Detected => &mut stages.detected,
+                DocumentStage::Redacted => &mut stages.redacted,
+                DocumentStage::InReview => &mut stages.in_review,
+                DocumentStage::Approved => &mut stages.approved,
+            };
+            *slot = count;
+        }
+        stages
+    }
+}
+
 /// Represents a document in responses.
 #[must_use]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

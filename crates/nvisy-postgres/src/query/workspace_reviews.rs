@@ -445,36 +445,46 @@ impl WorkspaceReviewRepository for PgConnection {
             workspace_review_approvals as wrap, workspace_reviews as wr,
         };
 
-        // The document's stored state holds its approved redaction. The
-        // detection is read even when deleted: its document is still the
-        // redaction's. A document with no state, a deleted one, has no review.
-        let state: Option<(Option<Uuid>, Option<Timestamp>, bool)> = wd::table
-            .inner_join(states::table.on(states::document_id.eq(wd::input_document_id)))
-            .filter(wd::id.eq(redaction.detection_id))
-            .select((
-                states::approved_redaction_id,
-                states::approved_at,
-                states::has_open_review,
-            ))
-            .first(self)
-            .await
-            .optional()?;
+        // Both reads share one snapshot, so a review reopened between them
+        // cannot leave the redaction approved with no approvals.
+        let (state, approvals) = self
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(async |conn| {
+                // The document's stored state holds its approved redaction. The
+                // detection is read even when deleted: its document is still the
+                // redaction's. A document with no state, a deleted one, has no review.
+                let state: Option<(Option<Uuid>, Option<Timestamp>, bool)> = wd::table
+                    .inner_join(states::table.on(states::document_id.eq(wd::input_document_id)))
+                    .filter(wd::id.eq(redaction.detection_id))
+                    .select((
+                        states::approved_redaction_id,
+                        states::approved_at,
+                        states::has_open_review,
+                    ))
+                    .first(conn)
+                    .await
+                    .optional()?;
+
+                // Only approvals that count: those of a review that reached its quorum
+                // with this redaction as its output.
+                let approvals = wrap::table
+                    .inner_join(wr::table.on(wr::id.eq(wrap::review_id)))
+                    .filter(wrap::redaction_id.eq(redaction.id))
+                    .filter(wr::deleted_at.is_null())
+                    .filter(wr::review_status.eq(ReviewStatus::Approved))
+                    .filter(wr::redaction_id.eq(redaction.id))
+                    .order((wrap::approved_at.asc(), wrap::account_id.asc()))
+                    .select(WorkspaceReviewApproval::as_select())
+                    .load(conn)
+                    .await?;
+                Ok::<_, Error>((state, approvals))
+            })
+            .await?;
         let (approved_redaction_id, approved_at, open) = state.unwrap_or((None, None, false));
         let approved = approved_redaction_id == Some(redaction.id);
         let superseded = !approved && approved_at.is_some_and(|at| at > redaction.created_at);
-
-        // Only approvals that count: those of a review that reached its quorum
-        // with this redaction as its output.
-        let approvals = wrap::table
-            .inner_join(wr::table.on(wr::id.eq(wrap::review_id)))
-            .filter(wrap::redaction_id.eq(redaction.id))
-            .filter(wr::deleted_at.is_null())
-            .filter(wr::review_status.eq(ReviewStatus::Approved))
-            .filter(wr::redaction_id.eq(redaction.id))
-            .order((wrap::approved_at.asc(), wrap::account_id.asc()))
-            .select(WorkspaceReviewApproval::as_select())
-            .load(self)
-            .await?;
 
         Ok(RedactionReviewState {
             approved,
