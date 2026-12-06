@@ -43,13 +43,15 @@ pub fn parse_non_empty(input: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-/// Parses a secret that must not be blank, trimmed.
+/// Parses a secret that must not be blank, kept byte for byte: a secret
+/// matched against one set elsewhere must not be reshaped.
 ///
 /// # Errors
 ///
 /// Returns a message when `input` is empty or only whitespace.
 pub fn parse_secret(input: &str) -> Result<Secret<String>, String> {
-    parse_non_empty(input).map(Secret::new)
+    parse_non_empty(input)?;
+    Ok(Secret::new(input.to_owned()))
 }
 
 /// Parses an absolute `http` or `https` URL, kept as written (trimmed), so a
@@ -60,13 +62,21 @@ pub fn parse_secret(input: &str) -> Result<Secret<String>, String> {
 /// Returns a message when `input` is not an absolute URL, or its scheme is
 /// neither `http` nor `https`.
 pub fn parse_http_url(input: &str) -> Result<String, String> {
-    let value = parse_non_empty(input)?;
-    let url = Url::parse(&value).map_err(|err| format!("not an absolute URL: {err}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!(
-            "must be an http or https URL, not {}",
-            url.scheme()
-        ));
+    http_url(input).map(|(value, _)| value)
+}
+
+/// Parses the base URL of a deployment's service, such as its API or web
+/// console: an absolute `http` or `https` URL, kept as written (trimmed), with
+/// no query or fragment, since paths are appended to it. It may have a path.
+///
+/// # Errors
+///
+/// Returns a message when `input` is not an `http` or `https` URL, or has a
+/// query or a fragment.
+pub fn parse_base_url(input: &str) -> Result<String, String> {
+    let (value, url) = http_url(input)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("must not have a query or a fragment".to_owned());
     }
     Ok(value)
 }
@@ -79,8 +89,21 @@ pub fn parse_http_url(input: &str) -> Result<String, String> {
 ///
 /// Returns a message when `input` is not an `http` or `https` URL.
 pub fn parse_origin(input: &str) -> Result<String, String> {
-    let url = Url::parse(&parse_http_url(input)?).map_err(|err| err.to_string())?;
+    let (_, url) = http_url(input)?;
     Ok(url.origin().ascii_serialization().to_ascii_lowercase())
+}
+
+/// An absolute `http` or `https` URL, as written (trimmed) and parsed.
+fn http_url(input: &str) -> Result<(String, Url), String> {
+    let value = parse_non_empty(input)?;
+    let url = Url::parse(&value).map_err(|err| format!("not an absolute URL: {err}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "must be an http or https URL, not {}",
+            url.scheme()
+        ));
+    }
+    Ok((value, url))
 }
 
 #[cfg(test)]
@@ -129,6 +152,25 @@ mod tests {
         assert!(parse_http_url("app.example.com").is_err());
         assert!(parse_http_url("ftp://app.example.com").is_err());
         assert!(parse_http_url("").is_err());
+    }
+
+    #[test]
+    fn a_secret_keeps_its_bytes() {
+        assert_eq!(
+            parse_secret(" token ").map(|secret| secret.expose().clone()),
+            Ok(" token ".to_owned())
+        );
+        assert!(parse_secret("   ").is_err());
+    }
+
+    #[test]
+    fn a_base_url_takes_a_path_but_no_query_or_fragment() {
+        assert_eq!(
+            parse_base_url("https://example.com/console/"),
+            Ok("https://example.com/console/".to_owned())
+        );
+        assert!(parse_base_url("https://api.example.com?tenant=1").is_err());
+        assert!(parse_base_url("https://app.example.com/#/").is_err());
     }
 
     #[test]

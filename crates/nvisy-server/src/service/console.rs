@@ -17,7 +17,7 @@ pub struct ConsoleConfig {
     /// elsewhere, and certificates carry no link
     #[cfg_attr(
         feature = "cli",
-        arg(id = "console-url", long = "console-url", env = "CONSOLE_URL", value_parser = nvisy_core::parse_http_url)
+        arg(id = "console-url", long = "console-url", env = "CONSOLE_URL", value_parser = nvisy_core::parse_base_url)
     )]
     pub url: Option<String>,
 }

@@ -12,7 +12,7 @@ pub struct ApiConfig {
     /// no OAuth provider is enabled
     #[cfg_attr(
         feature = "cli",
-        arg(id = "api-url", long = "api-url", env = "API_URL", value_parser = nvisy_core::parse_http_url)
+        arg(id = "api-url", long = "api-url", env = "API_URL", value_parser = nvisy_core::parse_base_url)
     )]
     pub url: Option<String>,
 }

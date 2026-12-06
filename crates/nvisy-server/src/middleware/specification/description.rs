@@ -4,7 +4,7 @@
 //! word, so the types the server publishes (its own, elide's, and the
 //! runtime's) would carry rustdoc's links into the `OpenAPI` document.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use serde_json::Value;
 
@@ -13,25 +13,84 @@ use serde_json::Value;
 ///
 /// - a link definition line (`[label]: target`) is removed;
 /// - an inline link (`[text](target)`) or a reference link
-///   (`[text][label]`) becomes its `text`;
+///   (`[text][label]`, `[label][]`) to a definition becomes its `text`;
 /// - a shortcut link (``[`Item`]``, or `[label]` with a definition) becomes
 ///   its text, the code span kept.
 ///
-/// Links to `http://` and `https://` targets are kept, and so is anything
-/// inside a code span. Other brackets, like `[0, 1]`, are left as written.
+/// Links to `http://` and `https://` targets are kept, with their
+/// definitions, and so is anything inside a code span or a fenced code block.
+/// Other brackets, like `[0, 1]`, are left as written. A literal value (a
+/// `const`, `enum`, `default` or example) is data, not documentation, so a
+/// `description` inside one is left as written.
 pub(crate) fn plain_descriptions(value: &mut Value) {
+    walk(value, Keys::Keywords);
+}
+
+/// What the keys of a JSON object in a schema or `OpenAPI` document are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// Keywords, such as `type`, `description` or `properties`.
+    Keywords,
+    /// Names, each mapped to an object whose keys are keywords: a schema's
+    /// properties, or a document's responses.
+    Names,
+    /// Names, each mapped to an object whose keys are names: the maps under
+    /// `components`.
+    NamedMaps,
+}
+
+impl Keys {
+    /// What the keys of the object under `key` are, in an object whose keys
+    /// are `self`, or `None` when that value is literal data (a `const`,
+    /// `enum`, `default` or example), whose `description` is data too.
+    pub(crate) fn under(self, key: &str) -> Option<Self> {
+        /// Keywords whose value is literal data.
+        const LITERALS: [&str; 6] = ["const", "enum", "default", "example", "examples", "value"];
+        /// Keywords whose value maps names to objects of keywords.
+        const NAMED: [&str; 13] = [
+            "properties",
+            "patternProperties",
+            "dependentSchemas",
+            "$defs",
+            "definitions",
+            "paths",
+            "responses",
+            "content",
+            "headers",
+            "encoding",
+            "links",
+            "callbacks",
+            "variables",
+        ];
+
+        match self {
+            Self::NamedMaps => Some(Self::Names),
+            Self::Keywords if LITERALS.contains(&key) => None,
+            Self::Keywords if key == "components" => Some(Self::NamedMaps),
+            Self::Keywords if NAMED.contains(&key) => Some(Self::Names),
+            Self::Names | Self::Keywords => Some(Self::Keywords),
+        }
+    }
+}
+
+/// [`plain_descriptions`] over `value`, whose keys are `keys`.
+fn walk(value: &mut Value, keys: Keys) {
     match value {
         Value::Object(map) => {
             for (key, value) in map {
                 match value {
-                    Value::String(text) if key == "description" => {
+                    Value::String(text) if keys == Keys::Keywords && key == "description" => {
                         *text = strip(text, &mut Vec::new());
                     }
-                    value => plain_descriptions(value),
+                    value => {
+                        if let Some(keys) = keys.under(key) {
+                            walk(value, keys);
+                        }
+                    }
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(plain_descriptions),
+        Value::Array(items) => items.iter_mut().for_each(|item| walk(item, Keys::Keywords)),
         _ => {}
     }
 }
@@ -39,43 +98,82 @@ pub(crate) fn plain_descriptions(value: &mut Value) {
 /// `text` with its rustdoc link syntax stripped, as [`plain_descriptions`]
 /// does, each link it held pushed onto `links` as written.
 pub(crate) fn strip(text: &str, links: &mut Vec<String>) -> String {
-    let mut labels = HashSet::new();
-    let mut kept = Vec::new();
+    // Each defined label, and whether its links are stripped: a link to the
+    // web is kept. Each line, and whether it is inside a fenced code block
+    // (``` or ~~~), whose lines are kept as written.
+    let mut labels = HashMap::new();
+    let mut rows: Vec<(bool, &str)> = Vec::new();
+    let mut fence: Option<&str> = None;
     for line in text.lines() {
-        match definition(line) {
-            Some(label) => {
-                labels.insert(label.to_lowercase());
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| line.trim_start().starts_with(marker));
+        let code = fence.is_some() || marker.is_some();
+        match (fence, marker) {
+            (None, Some(marker)) => fence = Some(marker),
+            (Some(open), Some(marker)) if open == marker => fence = None,
+            _ => {}
+        }
+        if !code && let Some((label, target)) = definition(line) {
+            labels.insert(label.to_lowercase(), !web(target));
+            if !web(target) {
                 links.push(line.trim().to_owned());
+                continue;
             }
-            None => kept.push(line),
+        }
+        // A run of blank prose lines, as a removed definition leaves, reads as one.
+        let blank = !code && line.trim().is_empty();
+        let after_blank = rows
+            .last()
+            .is_none_or(|(code, last)| !code && last.trim().is_empty());
+        if !(blank && after_blank) {
+            rows.push((code, line));
         }
     }
-
-    let mut prose: Vec<&str> = Vec::with_capacity(kept.len());
-    for line in kept {
-        let blank = line.trim().is_empty();
-        if !(blank && prose.last().is_none_or(|last| last.trim().is_empty())) {
-            prose.push(line);
-        }
-    }
-    while prose.last().is_some_and(|last| last.trim().is_empty()) {
-        prose.pop();
+    while rows
+        .last()
+        .is_some_and(|(code, last)| !code && last.trim().is_empty())
+    {
+        rows.pop();
     }
 
-    unlink(&prose.join("\n"), &labels, links)
+    // Prose is unlinked a run at a time; code is copied as written.
+    rows.chunk_by(|(a, _), (b, _)| a == b)
+        .map(|run| {
+            let text = run
+                .iter()
+                .map(|(_, line)| *line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if run[0].0 {
+                text
+            } else {
+                unlink(&text, &labels, links)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// The label `line` defines, when it is a link definition (`[label]: target`).
-fn definition(line: &str) -> Option<&str> {
+/// The label `line` defines and its target, when it is a link definition
+/// (`[label]: target`).
+fn definition(line: &str) -> Option<(&str, &str)> {
     let (label, target) = line.trim_start().strip_prefix('[')?.split_once("]:")?;
     let target = target.trim();
     let plain = !label.is_empty() && !label.contains(['[', ']']);
-    (plain && !target.is_empty() && !target.contains(char::is_whitespace)).then_some(label)
+    (plain && !target.is_empty() && !target.contains(char::is_whitespace))
+        .then_some((label, target))
+}
+
+/// Whether `target` is a web address, a link a reader can follow.
+fn web(target: &str) -> bool {
+    target.starts_with("http://") || target.starts_with("https://")
 }
 
 /// `text` with each link replaced by its text, code spans copied as written,
-/// and each link pushed onto `links`.
-fn unlink(text: &str, labels: &HashSet<String>, links: &mut Vec<String>) -> String {
+/// and each link pushed onto `links`. `labels` maps each defined label to
+/// whether its links are stripped.
+fn unlink(text: &str, labels: &HashMap<String, bool>, links: &mut Vec<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(['`', '[', '\\']) {
@@ -106,24 +204,44 @@ fn unlink(text: &str, labels: &HashSet<String>, links: &mut Vec<String>) -> Stri
 }
 
 /// The text a link starting `[inner]` keeps, and how much of `after` it
-/// consumes, or `None` when `[inner]` is not a link to strip.
-fn link<'a>(inner: &'a str, after: &str, labels: &HashSet<String>) -> Option<(&'a str, usize)> {
+/// consumes, or `None` when `[inner]` is not a link to strip. A reference
+/// link is one when its label has a definition or names a Rust item, as
+/// rustdoc resolves `[text][Self::digest]` with no definition.
+fn link<'a>(
+    inner: &'a str,
+    after: &str,
+    labels: &HashMap<String, bool>,
+) -> Option<(&'a str, usize)> {
     if let Some(target) = after.strip_prefix('(') {
         let end = target.find(')')?;
-        let target = &target[..end];
-        let web = target.starts_with("http://") || target.starts_with("https://");
-        return (!web).then_some((inner, end + 2));
+        return (!web(&target[..end])).then_some((inner, end + 2));
     }
     if after.starts_with('[')
-        && let Some((label, _)) = bracketed(after)
+        && let Some((written, _)) = bracketed(after)
     {
-        return Some((inner, label.len() + 2));
+        let label = if written.is_empty() { inner } else { written };
+        let linked = labels
+            .get(&label.to_lowercase())
+            .copied()
+            .unwrap_or_else(|| rust_item(label));
+        return linked.then_some((inner, written.len() + 2));
     }
     let code = inner.len() > 1
         && inner.starts_with('`')
         && inner.ends_with('`')
         && code_span(inner) == inner.len();
-    (code || labels.contains(&inner.to_lowercase())).then_some((inner, 0))
+    let defined = labels.get(&inner.to_lowercase()) == Some(&true);
+    (code || defined).then_some((inner, 0))
+}
+
+/// Whether `label` names a Rust item: a code span, or a path such as
+/// `Disposition::Resolve`, rather than text like `1`.
+fn rust_item(label: &str) -> bool {
+    let item = label.trim_matches('`');
+    item.starts_with(|c: char| c.is_ascii_alphabetic())
+        && item
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
 }
 
 /// The bytes of the code span `text` starts with: its opening backtick run
@@ -203,6 +321,37 @@ mod tests {
     }
 
     #[test]
+    fn a_web_reference_link_keeps_its_definition() {
+        let text = "Read [the spec][spec].\n\n[spec]: https://example.com/spec";
+        assert_eq!(plain(text), text);
+    }
+
+    #[test]
+    fn brackets_without_a_definition_are_not_a_link() {
+        assert_eq!(plain("Element [0][1]."), "Element [0][1].");
+        assert_eq!(
+            plain("Its [decisions][].\n\n[decisions]: Self::decisions"),
+            "Its decisions."
+        );
+    }
+
+    #[test]
+    fn a_reference_to_a_rust_item_needs_no_definition() {
+        assert_eq!(
+            plain("Wins a [`Resolve`][Disposition::Resolve]."),
+            "Wins a `Resolve`."
+        );
+    }
+
+    #[test]
+    fn a_fenced_example_keeps_its_lines() {
+        for fence in ["```", "~~~"] {
+            let text = format!("Written as:\n\n{fence}\n[label]: literal\n\n\n[`Item`]\n{fence}");
+            assert_eq!(plain(&text), text);
+        }
+    }
+
+    #[test]
     fn a_shortcut_link_keeps_its_text() {
         assert_eq!(plain("A [`Label`] by id."), "A `Label` by id.");
         assert_eq!(
@@ -255,6 +404,11 @@ mod tests {
                 "description": { "type": "string" },
             },
             "responses": [{ "description": "A [`Tag`]." }],
+            "const": { "description": "[`Label`]" },
+            "$defs": { "default": { "description": "A [`Tag`]." } },
+            "paths": { "/tags": { "get": { "responses": {
+                "default": { "description": "A [`Tag`]." },
+            } } } },
         });
         plain_descriptions(&mut document);
         assert_eq!(document["description"], "A `Label`.");
@@ -268,6 +422,19 @@ mod tests {
         );
         assert_eq!(
             document.pointer("/responses/0/description"),
+            Some(&json!("A `Tag`."))
+        );
+        // A literal value is data; a schema named like a keyword is a schema.
+        assert_eq!(
+            document.pointer("/const/description"),
+            Some(&json!("[`Label`]"))
+        );
+        assert_eq!(
+            document.pointer("/$defs/default/description"),
+            Some(&json!("A `Tag`."))
+        );
+        assert_eq!(
+            document.pointer("/paths/~1tags/get/responses/default/description"),
             Some(&json!("A `Tag`."))
         );
     }

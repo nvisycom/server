@@ -10,7 +10,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use super::description::{code_span, strip};
+use super::description::{Keys, code_span, strip};
 
 /// Reports the Rust left in the descriptions of a JSON document.
 ///
@@ -41,7 +41,13 @@ pub fn rust_in_descriptions(document: &Value) -> Vec<DescriptionFinding> {
     known_names(document, &mut names);
 
     let mut findings = Vec::new();
-    walk(document, &mut String::new(), &names, &mut findings);
+    walk(
+        document,
+        Keys::Keywords,
+        &mut String::new(),
+        &names,
+        &mut findings,
+    );
     findings
 }
 
@@ -141,10 +147,12 @@ fn known_names(value: &Value, names: &mut HashSet<String>) {
     }
 }
 
-/// The findings in every `description` under `value`, whose JSON pointer is
-/// `path`.
+/// The findings in every `description` under `value`, whose keys are `keys`
+/// and whose JSON pointer is `path`. A literal value's are skipped, as the
+/// server publishes them as written.
 fn walk(
     value: &Value,
+    keys: Keys,
     path: &mut String,
     names: &HashSet<String>,
     findings: &mut Vec<DescriptionFinding>,
@@ -155,12 +163,13 @@ fn walk(
             for (key, value) in map {
                 path.push('/');
                 path.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                if key == "description"
+                if keys == Keys::Keywords
+                    && key == "description"
                     && let Value::String(text) = value
                 {
                     describe(text, path, names, findings);
-                } else {
-                    walk(value, path, names, findings);
+                } else if let Some(keys) = keys.under(key) {
+                    walk(value, keys, path, names, findings);
                 }
                 path.truncate(len);
             }
@@ -169,7 +178,7 @@ fn walk(
             for (index, value) in items.iter().enumerate() {
                 path.push('/');
                 path.push_str(&index.to_string());
-                walk(value, path, names, findings);
+                walk(value, Keys::Keywords, path, names, findings);
                 path.truncate(len);
             }
         }
@@ -201,6 +210,10 @@ fn describe(
         push(RustSyntax::Attribute, attribute);
     }
 
+    let (blocks, plain) = tilde_fences(&plain);
+    for block in blocks {
+        push(RustSyntax::Example, block);
+    }
     let mut rest = plain.as_str();
     while let Some(at) = rest.find('`') {
         prose(&rest[..at], &mut push);
@@ -220,6 +233,32 @@ fn describe(
         rest = &rest[span..];
     }
     prose(rest, &mut push);
+}
+
+/// The `~~~` fenced blocks in `text`, each through its closing fence, and
+/// the text around them. A backtick fence is a code span, found as one.
+fn tilde_fences(text: &str) -> (Vec<&str>, String) {
+    let mut blocks = Vec::new();
+    let mut rest = String::with_capacity(text.len());
+    let mut open = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let fence = line.trim_start().starts_with("~~~");
+        match open {
+            Some(start) if fence => {
+                blocks.push(text[start..at + line.len()].trim_end());
+                open = None;
+            }
+            Some(_) => {}
+            None if fence => open = Some(at),
+            None => rest.push_str(line),
+        }
+        at += line.len();
+    }
+    if let Some(start) = open {
+        blocks.push(text[start..].trim_end());
+    }
+    (blocks, rest)
 }
 
 /// Every attribute (`#[...]`) in `text`, through its closing bracket.
@@ -405,6 +444,11 @@ mod tests {
                 "An example:\n\n```\nlet x = 1;\n```",
                 RustSyntax::Example,
                 "```\nlet x = 1;\n```",
+            ),
+            (
+                "An example:\n\n~~~\nlet x: Option<u32> = None;\n~~~",
+                RustSyntax::Example,
+                "~~~\nlet x: Option<u32> = None;\n~~~",
             ),
         ] {
             assert_eq!(found(text), [(kind, fragment.to_owned())], "{text}");

@@ -16,7 +16,9 @@ pub mod test_util;
 mod transfer;
 
 #[cfg(feature = "cli")]
-pub use config::{parse_duration, parse_http_url, parse_non_empty, parse_origin, parse_secret};
+pub use config::{
+    parse_base_url, parse_duration, parse_http_url, parse_non_empty, parse_origin, parse_secret,
+};
 pub use error::{BoxedError, Error, ErrorKind, Result, kind_for_status};
 pub use secret::{REDACTED, Secret};
 pub use transfer::{ByteStream, FileUpload};

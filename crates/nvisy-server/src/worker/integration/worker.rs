@@ -168,6 +168,7 @@ impl ConnectionSyncWorker {
                 () = cancel.cancelled() => break,
                 () = sleep(wait) => {}
             }
+            let period = tick_period(period, Timestamp::now().as_second());
             last = Some(period);
             if let Err(err) = self.schedule_due(period).await {
                 tracing::error!(target: TRACING_TARGET, error = %err, "Scheduler tick failed");
@@ -459,19 +460,41 @@ fn period_start(period: i64) -> i64 {
     period.saturating_mul(period_seconds())
 }
 
+/// The period `now` (Unix seconds) falls in.
+fn current_period(now: i64) -> i64 {
+    now.div_euclid(period_seconds())
+}
+
+/// The period a tick for `period` runs for, woken at `now` (Unix seconds): a
+/// tick that wakes late (a paused process) runs for the period it woke in,
+/// whose lock is live, never for a stale one whose lock may have expired.
+fn tick_period(period: i64, now: i64) -> i64 {
+    period.max(current_period(now))
+}
+
 /// The period the scheduler ticks for next, at `now` (Unix seconds), after
 /// ticking for `last`: the one after the current, and never one already ticked.
 fn next_period(now: i64, last: Option<i64>) -> i64 {
-    let next = now.div_euclid(period_seconds()) + 1;
+    let next = current_period(now) + 1;
     last.map_or(next, |last| next.max(last + 1))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{next_period, period_start};
+    use super::{next_period, period_start, tick_period};
 
     /// 09:57:00 UTC on 2026-12-05, the start of a period.
     const MINUTE: i64 = 1_796_464_620;
+
+    #[test]
+    fn a_late_tick_runs_for_the_period_it_woke_in() {
+        let period = MINUTE / 60;
+        // On time, a tick runs for its own period.
+        assert_eq!(tick_period(period, MINUTE + 1), period);
+        assert_eq!(tick_period(period, MINUTE + 59), period);
+        // Woken five minutes late, it runs for the current one.
+        assert_eq!(tick_period(period, MINUTE + 5 * 60 + 1), period + 5);
+    }
 
     #[test]
     fn the_first_tick_is_for_the_next_period() {
