@@ -7,6 +7,9 @@
 use nvisy_core::Secret;
 use nvisy_postgres::types::IdentityProvider;
 
+use crate::handler::oidc_callback_path;
+use crate::service::ApiConfig;
+
 /// A resolved OIDC provider: the credentials and issuer needed to run a sign-in.
 ///
 /// Produced from a provider's config only when every required value is present,
@@ -41,21 +44,21 @@ macro_rules! oidc_provider_config {
         default_issuer = $default_issuer:expr,
         $id_long:literal, $id_env:literal,
         $secret_long:literal, $secret_env:literal,
-        $redirect_long:literal, $redirect_env:literal,
         $issuer_long:literal, $issuer_env:literal
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Default)]
         #[cfg_attr(feature = "cli", derive(clap::Args))]
         pub struct $name {
-            #[doc = concat!($display, " sign-in OIDC client id. Set with the client secret and redirect URI to enable sign-in.")]
+            #[doc = concat!($display, " sign-in OIDC client id. Set with the client secret, and the API's URL, to enable sign-in.")]
             #[cfg_attr(
                 feature = "cli",
                 arg(
                     id = $id_long,
                     long = $id_long,
                     env = $id_env,
-                    help = concat!($display, " sign-in OIDC client id. Set with the client secret and redirect URI to enable sign-in."),
+                    value_parser = nvisy_core::parse_non_empty,
+                    help = concat!($display, " sign-in OIDC client id. Set with the client secret, and the API's URL, to enable sign-in."),
                 )
             )]
             pub client_id: Option<String>,
@@ -66,21 +69,11 @@ macro_rules! oidc_provider_config {
                     id = $secret_long,
                     long = $secret_long,
                     env = $secret_env,
+                    value_parser = nvisy_core::parse_secret,
                     help = concat!($display, " sign-in OIDC client secret."),
                 )
             )]
             pub client_secret: Option<Secret<String>>,
-            #[doc = concat!($display, " sign-in callback URI, registered with the provider (the route the callback is served at).")]
-            #[cfg_attr(
-                feature = "cli",
-                arg(
-                    id = $redirect_long,
-                    long = $redirect_long,
-                    env = $redirect_env,
-                    help = concat!($display, " sign-in callback URI, registered with the provider (the route the callback is served at)."),
-                )
-            )]
-            pub redirect_uri: Option<String>,
             #[doc = concat!($display, " OIDC issuer URL, used for discovery. Falls back to the provider default when unset; one without a default must set it explicitly.")]
             #[cfg_attr(
                 feature = "cli",
@@ -88,6 +81,7 @@ macro_rules! oidc_provider_config {
                     id = $issuer_long,
                     long = $issuer_long,
                     env = $issuer_env,
+                    value_parser = nvisy_core::parse_http_url,
                     help = concat!($display, " OIDC issuer URL, used for discovery. Falls back to the provider default when unset; one without a default must set it explicitly."),
                 )
             )]
@@ -100,26 +94,19 @@ macro_rules! oidc_provider_config {
             /// explicit issuer.
             pub const DEFAULT_ISSUER: Option<&'static str> = $default_issuer;
 
-            /// Resolves to a [`ResolvedOidcProvider`], present only when the client
-            /// id, secret, and redirect URI are all set to non-empty values *and*
-            /// an issuer is available (either supplied or via
-            /// [`DEFAULT_ISSUER`](Self::DEFAULT_ISSUER)). A blank value (e.g. a
-            /// bare `GOOGLE_CLIENT_ID=` line) counts as unset.
-            fn resolve(&self) -> Option<ResolvedOidcProvider> {
-                let non_empty = |value: Option<&str>| {
-                    value
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned)
-                };
+            /// Resolves to a [`ResolvedOidcProvider`] returning to the `api`'s
+            /// callback, present only when the client id and secret and the
+            /// API's URL are all set *and* an issuer is available (either
+            /// supplied or via [`DEFAULT_ISSUER`](Self::DEFAULT_ISSUER)).
+            fn resolve(&self, api: &ApiConfig) -> Option<ResolvedOidcProvider> {
                 Some(ResolvedOidcProvider {
                     provider: $provider,
-                    client_id: non_empty(self.client_id.as_deref())?,
-                    client_secret: Secret::new(non_empty(
-                        self.client_secret.as_ref().map(|secret| secret.expose().as_str()),
-                    )?),
-                    redirect_uri: non_empty(self.redirect_uri.as_deref())?,
-                    issuer: non_empty(self.issuer.as_deref())
+                    client_id: self.client_id.clone()?,
+                    client_secret: self.client_secret.clone()?,
+                    redirect_uri: api.route(&oidc_callback_path($provider))?,
+                    issuer: self
+                        .issuer
+                        .clone()
                         .or_else(|| Self::DEFAULT_ISSUER.map(str::to_owned))?,
                 })
             }
@@ -137,8 +124,6 @@ oidc_provider_config!(
     "GOOGLE_CLIENT_ID",
     "google-client-secret",
     "GOOGLE_CLIENT_SECRET",
-    "google-redirect-uri",
-    "GOOGLE_REDIRECT_URI",
     "google-issuer",
     "GOOGLE_ISSUER"
 );
@@ -161,8 +146,6 @@ oidc_provider_config!(
     "MICROSOFT_CLIENT_ID",
     "microsoft-client-secret",
     "MICROSOFT_CLIENT_SECRET",
-    "microsoft-redirect-uri",
-    "MICROSOFT_REDIRECT_URI",
     "microsoft-issuer",
     "MICROSOFT_ISSUER"
 );
@@ -180,20 +163,23 @@ pub struct OidcConfig {
     /// Microsoft sign-in credentials.
     #[cfg_attr(feature = "cli", command(flatten))]
     pub microsoft: MicrosoftOidcConfig,
-    /// Allowed frontend origins the sign-in callback may redirect to, as a
-    /// comma-separated list of `scheme://host[:port]` origins.
+    /// Additional frontend origins the sign-in callback may redirect to, beyond
+    /// the console's own origin (always allowed), as a comma-separated list of `scheme://host[:port]` origins, each
+    /// canonicalized so `https://App.Example.com:443/` matches a redirect to
+    /// `https://app.example.com`.
     ///
     /// The callback returns the browser to a caller-supplied `redirectUri`; that
     /// URL must match one of these origins or the redirect is refused, so a
     /// caller cannot point the flow (which carries the minted session token) at an
-    /// arbitrary attacker host. Empty means no external redirect is allowed — the
-    /// callback then renders a minimal in-page result instead.
+    /// arbitrary attacker host. With neither these nor a console URL, no external
+    /// redirect is allowed, and the callback renders a minimal in-page result.
     #[cfg_attr(
         feature = "cli",
         arg(
             long = "oidc-allowed-redirect-origins",
             env = "OIDC_ALLOWED_REDIRECT_ORIGINS",
             value_delimiter = ',',
+            value_parser = nvisy_core::parse_origin,
             num_args = 0..,
         )
     )]
@@ -201,21 +187,22 @@ pub struct OidcConfig {
 
     /// Allowed custom URL schemes the sign-in callback may deep-link to for
     /// native (desktop) app auth, as a comma-separated list of bare scheme names
-    /// (e.g. `nvisy`).
+    /// (e.g. `nvisy`), each lowercased.
     ///
     /// A desktop app opens the system browser to sign in and receives an API
     /// token via a custom-scheme deep-link (`nvisy://auth/callback?token=…`)
     /// rather than a cookie. A caller-supplied `redirectUri` whose scheme matches
     /// one of these is treated as a desktop flow; kept separate from the web
     /// [`allowed_redirect_origins`](Self::allowed_redirect_origins) because it is
-    /// a scheme allow-list, not an origin allow-list. `http`/`https` are never
-    /// accepted here. Empty means no desktop deep-link is allowed.
+    /// a scheme allow-list, not an origin allow-list. `http`/`https` are
+    /// refused here. Empty means no desktop deep-link is allowed.
     #[cfg_attr(
         feature = "cli",
         arg(
             long = "desktop-allowed-redirect-schemes",
             env = "DESKTOP_ALLOWED_REDIRECT_SCHEMES",
             value_delimiter = ',',
+            value_parser = parse_desktop_scheme,
             num_args = 0..,
         )
     )]
@@ -223,59 +210,46 @@ pub struct OidcConfig {
 }
 
 impl OidcConfig {
-    /// The providers that are fully configured and therefore usable for sign-in.
+    /// The providers that are fully configured and therefore usable for sign-in,
+    /// each returning to the `api`'s callback.
     #[must_use]
-    pub fn resolved_providers(&self) -> Vec<ResolvedOidcProvider> {
-        [self.google.resolve(), self.microsoft.resolve()]
+    pub fn resolved_providers(&self, api: &ApiConfig) -> Vec<ResolvedOidcProvider> {
+        [self.google.resolve(api), self.microsoft.resolve(api)]
             .into_iter()
             .flatten()
             .collect()
     }
+}
 
-    /// The configured allowed redirect origins, canonicalized to the exact form
-    /// [`is_redirect_allowed`] compares against: each entry is parsed as a URL and
-    /// reduced to its tuple origin's ASCII serialization (`scheme://host[:port]`,
-    /// default ports dropped). Blank, unparseable, or opaque-origin entries are
-    /// dropped, since none could ever match a real redirect.
-    ///
-    /// Canonicalizing here (not just lowercasing) means an operator can configure
-    /// `https://App.Example.com:443/` and it still matches a redirect to
-    /// `https://app.example.com` — otherwise the trailing slash or explicit
-    /// default port would make the allow-list silently never match.
-    ///
-    /// [`is_redirect_allowed`]: super::OidcService::is_redirect_allowed
-    #[must_use]
-    pub fn allowed_redirect_origins(&self) -> Vec<String> {
-        self.allowed_redirect_origins
-            .iter()
-            .filter_map(|origin| {
-                let url = url::Url::parse(origin.trim()).ok()?;
-                let origin = url.origin();
-                origin
-                    .is_tuple()
-                    .then(|| origin.ascii_serialization().to_ascii_lowercase())
-            })
-            .collect()
+/// Parses a desktop deep-link scheme: a bare scheme name such as `nvisy`,
+/// lowercased. `http` and `https` are web origins, never desktop schemes.
+#[cfg(feature = "cli")]
+fn parse_desktop_scheme(input: &str) -> Result<String, String> {
+    let scheme = nvisy_core::parse_non_empty(input)?.to_ascii_lowercase();
+    let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !valid {
+        return Err(format!(
+            "must be a bare URL scheme like nvisy, not {scheme}"
+        ));
     }
-
-    /// The configured desktop deep-link schemes, trimmed and lowercased, with
-    /// blanks and `http`/`https` dropped (those are web origins, never desktop
-    /// schemes). Compared against a redirect URL's scheme by [`classify_redirect`].
-    ///
-    /// [`classify_redirect`]: super::OidcService::classify_redirect
-    #[must_use]
-    pub fn desktop_allowed_redirect_schemes(&self) -> Vec<String> {
-        self.desktop_allowed_redirect_schemes
-            .iter()
-            .map(|scheme| scheme.trim().to_ascii_lowercase())
-            .filter(|scheme| !scheme.is_empty() && scheme != "http" && scheme != "https")
-            .collect()
+    if matches!(scheme.as_str(), "http" | "https") {
+        return Err(format!("{scheme} is a web origin, not a desktop scheme"));
     }
+    Ok(scheme)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn api() -> ApiConfig {
+        ApiConfig {
+            url: Some("https://api.example.com".to_owned()),
+        }
+    }
 
     #[test]
     fn provider_resolves_only_when_all_required_values_set() {
@@ -284,26 +258,29 @@ mod tests {
             google: GoogleOidcConfig {
                 client_id: Some("id".to_owned()),
                 client_secret: Some(Secret::new("secret".to_owned())),
-                redirect_uri: Some("https://app/auth/google/callback".to_owned()),
                 issuer: None,
             },
             // Missing secret -> unset.
             microsoft: MicrosoftOidcConfig {
                 client_id: Some("id".to_owned()),
-                client_secret: Some(Secret::new("  ".to_owned())),
-                redirect_uri: Some("https://app/auth/microsoft/callback".to_owned()),
+                client_secret: None,
                 issuer: None,
             },
             ..Default::default()
         };
 
-        let resolved = config.resolved_providers();
+        let resolved = config.resolved_providers(&api());
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].provider, IdentityProvider::Google);
         assert_eq!(
             Some(resolved[0].issuer.as_str()),
             GoogleOidcConfig::DEFAULT_ISSUER
         );
+        assert_eq!(
+            resolved[0].redirect_uri,
+            "https://api.example.com/auth/google/callback"
+        );
+        assert!(config.resolved_providers(&ApiConfig::default()).is_empty());
     }
 
     #[test]
@@ -312,17 +289,16 @@ mod tests {
         let without_issuer = MicrosoftOidcConfig {
             client_id: Some("id".to_owned()),
             client_secret: Some(Secret::new("secret".to_owned())),
-            redirect_uri: Some("https://app/auth/microsoft/callback".to_owned()),
             issuer: None,
         };
-        assert!(without_issuer.resolve().is_none());
+        assert!(without_issuer.resolve(&api()).is_none());
 
         // Pinned to a concrete tenant -> resolves with that issuer.
         let with_issuer = MicrosoftOidcConfig {
             issuer: Some("https://login.microsoftonline.com/tenant-123/v2.0".to_owned()),
             ..without_issuer
         };
-        let resolved = with_issuer.resolve().expect("configured");
+        let resolved = with_issuer.resolve(&api()).expect("configured");
         assert_eq!(
             resolved.issuer,
             "https://login.microsoftonline.com/tenant-123/v2.0"
@@ -334,58 +310,22 @@ mod tests {
         let config = MicrosoftOidcConfig {
             client_id: Some("id".to_owned()),
             client_secret: Some(Secret::new("secret".to_owned())),
-            redirect_uri: Some("https://app/auth/microsoft/callback".to_owned()),
             issuer: Some("https://login.microsoftonline.com/tenant-123/v2.0".to_owned()),
         };
-        let resolved = config.resolve().expect("configured");
+        let resolved = config.resolve(&api()).expect("configured");
         assert_eq!(
             resolved.issuer,
             "https://login.microsoftonline.com/tenant-123/v2.0"
         );
     }
 
+    #[cfg(feature = "cli")]
     #[test]
-    fn allowed_origins_canonicalize_to_the_match_form() {
-        let config = OidcConfig {
-            allowed_redirect_origins: vec![
-                // Mixed case, explicit default port, trailing path -> all reduce
-                // to the same canonical origin.
-                "https://App.Example.com:443/".to_owned(),
-                // A non-default port is preserved.
-                " http://localhost:3000 ".to_owned(),
-                // Blank and unparseable entries are dropped.
-                "   ".to_owned(),
-                "not a url".to_owned(),
-            ],
-            ..Default::default()
-        };
-
-        let origins = config.allowed_redirect_origins();
-        assert_eq!(
-            origins,
-            vec![
-                "https://app.example.com".to_owned(),
-                "http://localhost:3000".to_owned(),
-            ]
-        );
-    }
-
-    #[test]
-    fn desktop_schemes_are_normalized_and_http_dropped() {
-        let config = OidcConfig {
-            desktop_allowed_redirect_schemes: vec![
-                " Nvisy ".to_owned(), // trimmed + lowercased
-                "myapp".to_owned(),
-                String::new(),      // blank dropped
-                "https".to_owned(), // web schemes are never desktop schemes
-                "http".to_owned(),
-            ],
-            ..Default::default()
-        };
-
-        assert_eq!(
-            config.desktop_allowed_redirect_schemes(),
-            vec!["nvisy".to_owned(), "myapp".to_owned()]
-        );
+    fn desktop_schemes_are_lowercased_and_web_schemes_refused() {
+        assert_eq!(parse_desktop_scheme(" Nvisy "), Ok("nvisy".to_owned()));
+        assert_eq!(parse_desktop_scheme("my-app"), Ok("my-app".to_owned()));
+        for scheme in ["", "https", "HTTP", "nvisy://", "1app"] {
+            assert!(parse_desktop_scheme(scheme).is_err(), "{scheme}");
+        }
     }
 }

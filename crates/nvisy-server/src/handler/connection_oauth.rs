@@ -42,6 +42,10 @@ use crate::handler::response::AuthorizeRedirect;
 use crate::response::{ErrorKind, Result, connection_result_redirect};
 use crate::service::{FileServiceRedirect, ServiceState, event};
 
+/// The route an OAuth provider returns the browser to once a cloud file
+/// service is connected, shared by every provider.
+pub(crate) const CONNECTION_OAUTH_CALLBACK_PATH: &str = "/connections/oauth/callback";
+
 /// Tracing target for connection OAuth operations.
 const TRACING_TARGET: &str = "nvisy_server::handler::connection_oauth";
 
@@ -51,8 +55,8 @@ const TRACING_TARGET: &str = "nvisy_server::handler::connection_oauth";
 pub(crate) struct OAuthFlowState {
     /// Workspace the connection will be created in.
     workspace_id: Uuid,
-    /// The workspace's handle, carried so the post-auth redirect can substitute a
-    /// `{workspaceId}` placeholder without a lookup in the callback.
+    /// The workspace's handle, carried so the post-auth redirect can name the
+    /// workspace without a lookup in the callback.
     workspace_handle: String,
     /// Account that started the flow; the connection is attributed to it.
     account_id: Uuid,
@@ -76,13 +80,6 @@ nvisy_nats::kv_bucket! {
         description: "In-flight OAuth authorization state",
         ttl: Duration::from_mins(10),
     }
-}
-
-/// The result of a completed OAuth callback: the connection that was created and
-/// the workspace it belongs to (used to build the post-auth redirect).
-struct CallbackOutcome {
-    connection_id: Uuid,
-    workspace_handle: String,
 }
 
 /// Starts a cloud file-service OAuth authorization.
@@ -147,51 +144,62 @@ async fn oauth_callback(
     tracing::debug!(target: TRACING_TARGET, "Completing cloud file OAuth");
 
     // The callback is a top-level browser navigation, so its outcome is conveyed
-    // by a redirect back to the frontend rather than a response body.
-    let outcome = complete_callback(&connections, &nats, &cloud, &security, query).await;
-    let (status, workspace_handle) = match outcome {
-        Ok(outcome) => {
+    // by a redirect back to the console rather than a response body. Once the
+    // pending authorization is read, the redirect names its workspace, whether
+    // the rest succeeds or not.
+    let (outcome, workspace_handle) = match take_flow(&nats, &query.state).await {
+        Ok(flow) => {
+            let workspace_handle = flow.workspace_handle.clone();
+            let outcome = complete_callback(&connections, &cloud, &security, flow, query).await;
+            (outcome, Some(workspace_handle))
+        }
+        Err(err) => (Err(err), None),
+    };
+    let status = match outcome {
+        Ok(connection_id) => {
             tracing::info!(
                 target: TRACING_TARGET,
-                connection_id = %outcome.connection_id,
+                %connection_id,
                 "Cloud file connection created via OAuth",
             );
-            ("success", Some(outcome.workspace_handle))
+            "success"
         }
         Err(err) => {
             tracing::warn!(target: TRACING_TARGET, error = %err, "Cloud file OAuth failed");
-            ("error", None)
+            "error"
         }
     };
-    connection_result_redirect(redirect.0.as_deref(), status, workspace_handle.as_deref())
+    connection_result_redirect(redirect.target(workspace_handle.as_deref()), status)
 }
 
-/// Runs the callback's work: consume the pending authorization, exchange the
-/// code, and create the connection. Returns the new connection id and the
-/// workspace handle (for the post-auth redirect) on success.
-async fn complete_callback(
-    connections: &WorkspaceConnectionService,
-    nats: &NatsClient,
-    cloud: &FileService,
-    security: &SecurityContext,
-    query: OAuthCallbackQuery,
-) -> Result<CallbackOutcome> {
+/// Consumes the pending authorization the callback's `state` names.
+async fn take_flow(nats: &NatsClient, state: &str) -> Result<OAuthFlowState> {
     // Validate the state before touching the store so a malformed value maps to
     // a clean BadRequest rather than a KV error.
-    let key = TokenKey::from_str(&query.state)
+    let key = TokenKey::from_str(state)
         .map_err(|_| ErrorKind::BadRequest.with_message("Invalid authorization state"))?;
 
     // Consume the pending authorization atomically, so of two concurrent
     // replays only one gets the flow, and a denial still cleans up its state. A
     // missing entry means an unknown, expired, or already-used state.
     let store = nats.kv_store::<OAuthStateBucket>().await?;
-    let flow = store
+    store
         .take(&key)
         .await?
-        .ok_or_else(|| ErrorKind::BadRequest.with_message("Invalid or expired authorization"))?;
+        .ok_or_else(|| ErrorKind::BadRequest.with_message("Invalid or expired authorization"))
+}
 
+/// Finishes the authorization `flow`: exchanges the code and creates the
+/// connection. Returns the new connection's id.
+async fn complete_callback(
+    connections: &WorkspaceConnectionService,
+    cloud: &FileService,
+    security: &SecurityContext,
+    flow: OAuthFlowState,
+    query: OAuthCallbackQuery,
+) -> Result<Uuid> {
     // A denial (or any provider error) arrives with `error` and no `code`; the
-    // state is now consumed, so reject after cleanup.
+    // state is consumed by now, so reject after cleanup.
     if let Some(error) = query.error {
         return Err(ErrorKind::BadRequest
             .with_message("Authorization was denied")
@@ -215,18 +223,13 @@ async fn complete_callback(
         account_id: flow.account_id,
         security,
     };
-    let connection_id = connections
+    connections
         .create_authorized(
             origin,
             flow.display_name,
             FileServiceConfig::new(flow.provider, settings),
         )
-        .await?;
-
-    Ok(CallbackOutcome {
-        connection_id,
-        workspace_handle: flow.workspace_handle,
-    })
+        .await
 }
 
 /// Returns the authenticated cloud file OAuth routes: starting an
@@ -249,5 +252,5 @@ pub fn public_routes() -> ApiRouter<ServiceState> {
     // from the OpenAPI spec entirely. It is a provider-driven browser redirect,
     // never a request an SDK/webapp client issues, so it has no place in the
     // generated client and no reason to appear in the API contract.
-    ApiRouter::new().route("/connections/oauth/callback", get(oauth_callback))
+    ApiRouter::new().route(CONNECTION_OAUTH_CALLBACK_PATH, get(oauth_callback))
 }

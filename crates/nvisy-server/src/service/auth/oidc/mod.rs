@@ -27,6 +27,7 @@
 //! a sign-in is infrequent relative to the discovery cost, and re-discovering
 //! avoids serving a stale signing-key set after a provider rotates keys.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +56,7 @@ pub use error::OidcError;
 use crate::extract::SecurityContext;
 use crate::handler::request::OidcCallbackQuery;
 use crate::response::{ErrorKind, Result};
-use crate::service::{AccountProvisioner, AuthIssuer};
+use crate::service::{AccountProvisioner, ApiConfig, AuthIssuer, ConsoleConfig};
 
 /// A configured OIDC provider ready to run sign-ins.
 ///
@@ -146,7 +147,7 @@ struct OidcCore {
     /// Frontend origins (`scheme://host[:port]`) the sign-in callback may redirect
     /// to. A caller-supplied redirect must match one of these, or it is refused —
     /// so the flow's minted session token cannot be sent to an attacker host.
-    allowed_redirect_origins: Vec<String>,
+    allowed_redirect_origins: BTreeSet<String>,
     /// Custom URL schemes (e.g. `nvisy`) the callback may deep-link to for native
     /// app (desktop) auth. A redirect whose scheme matches one of these is a
     /// desktop flow (token in the deep-link), distinct from a web origin (cookie).
@@ -310,7 +311,8 @@ impl OidcConfigured {
     /// Builds the startup OIDC configuration from the deployment's config.
     ///
     /// Only fully-configured providers are enabled; the rest are simply absent.
-    /// The `openidconnect` guidance requires the HTTP client to disable redirect
+    /// The console's origin is always an allowed redirect origin, alongside the
+    /// configured ones. The `openidconnect` guidance requires the HTTP client to disable redirect
     /// following (an SSRF hardening: a token/userinfo endpoint must not be
     /// followed to an attacker-chosen location).
     ///
@@ -318,7 +320,11 @@ impl OidcConfigured {
     ///
     /// Returns an error if the HTTP client cannot be built or a configured
     /// provider has an invalid issuer or redirect URI.
-    pub fn from_config(config: &OidcConfig) -> Result<Self, OidcError> {
+    pub fn from_config(
+        config: &OidcConfig,
+        console: &ConsoleConfig,
+        api: &ApiConfig,
+    ) -> Result<Self, OidcError> {
         // Bound the outbound calls to the provider (discovery, token exchange):
         // an unresponsive or slow provider must not pin a request handler open
         // indefinitely.
@@ -330,7 +336,7 @@ impl OidcConfigured {
             .map_err(|e| OidcError::config("failed to build OIDC HTTP client", e))?;
 
         let providers = config
-            .resolved_providers()
+            .resolved_providers(api)
             .into_iter()
             .map(OidcProvider::from_resolved)
             .collect::<Result<Vec<_>, _>>()?;
@@ -339,8 +345,13 @@ impl OidcConfigured {
             core: Arc::new(OidcCore {
                 http: OAuthHttpClient::new(http),
                 providers,
-                allowed_redirect_origins: config.allowed_redirect_origins(),
-                allowed_redirect_schemes: config.desktop_allowed_redirect_schemes(),
+                allowed_redirect_origins: config
+                    .allowed_redirect_origins
+                    .iter()
+                    .cloned()
+                    .chain(console.origin())
+                    .collect(),
+                allowed_redirect_schemes: config.desktop_allowed_redirect_schemes.clone(),
             }),
         })
     }
@@ -803,6 +814,29 @@ mod tests {
             allowed_redirect_origins: origins.iter().map(ToString::to_string).collect(),
             allowed_redirect_schemes: schemes.iter().map(ToString::to_string).collect(),
         }
+    }
+
+    #[test]
+    fn the_console_origin_is_always_an_allowed_redirect() {
+        let config = OidcConfig {
+            allowed_redirect_origins: vec!["https://other.example".to_owned()],
+            ..OidcConfig::default()
+        };
+        let console = ConsoleConfig {
+            url: Some("https://App.Example.com/console".to_owned()),
+        };
+        let core = OidcConfigured::from_config(&config, &console, &ApiConfig::default())
+            .unwrap()
+            .core;
+        assert_eq!(
+            core.classify_redirect("https://app.example.com/console/signed-in"),
+            Some(RedirectKind::WebOrigin)
+        );
+        assert_eq!(
+            core.classify_redirect("https://other.example/"),
+            Some(RedirectKind::WebOrigin)
+        );
+        assert_eq!(core.classify_redirect("https://evil.example/"), None);
     }
 
     fn service_with_origins(origins: &[&str]) -> OidcCore {

@@ -64,14 +64,18 @@ pub struct CookieConfig {
     pub secure: bool,
 
     /// The domain the signed-in hint cookie is set for (e.g. `nvisy.com`), so
-    /// every site under it can read it. Unset or empty, the hint is not set.
+    /// every site under it can read it. Unset, the hint is not set.
     ///
     /// It must be the API's own host or a parent of it, or the browser drops
     /// the cookie. Only the hint is widened: the session and CSRF cookies are
     /// never shared with sibling sites.
     #[cfg_attr(
         feature = "cli",
-        arg(long = "signed-in-cookie-domain", env = "SIGNED_IN_COOKIE_DOMAIN")
+        arg(
+            long = "signed-in-cookie-domain",
+            env = "SIGNED_IN_COOKIE_DOMAIN",
+            value_parser = parse_cookie_domain
+        )
     )]
     pub signed_in_domain: Option<String>,
 }
@@ -86,13 +90,28 @@ impl Default for CookieConfig {
     }
 }
 
+/// Parses a cookie domain: a bare host name such as `nvisy.com`, lowercased,
+/// without a scheme, port, or path.
+#[cfg(feature = "cli")]
+fn parse_cookie_domain(input: &str) -> Result<String, String> {
+    let domain = nvisy_core::parse_non_empty(input)?.to_ascii_lowercase();
+    let valid = domain
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if !valid {
+        return Err(format!(
+            "must be a bare host name like nvisy.com, not {domain}"
+        ));
+    }
+    Ok(domain)
+}
+
 impl CookieConfig {
     /// Adds the signed-in hint to `jar` when a domain is configured for it: set
     /// to `1` for `max_age`, or cleared by a zero `max_age`. Readable by script,
     /// since sibling sites read it; it holds no secret.
     fn with_signed_in_hint(&self, jar: CookieJar, max_age: time::Duration) -> CookieJar {
-        // An empty value (an unset variable passed through by compose) is unset.
-        let Some(domain) = self.signed_in_domain.as_deref().filter(|d| !d.is_empty()) else {
+        let Some(domain) = self.signed_in_domain.as_deref() else {
             return jar;
         };
         let value = if max_age.is_zero() { "" } else { "1" };
@@ -283,6 +302,18 @@ mod tests {
             let cookie = jar.get(name).expect("the session cookies are set");
             assert_eq!(cookie.domain(), None, "{name} stays on the API host");
         }
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn a_cookie_domain_is_a_bare_host_name() {
+        assert_eq!(
+            super::parse_cookie_domain(" Nvisy.com "),
+            Ok("nvisy.com".to_owned())
+        );
+        assert!(super::parse_cookie_domain("https://nvisy.com").is_err());
+        assert!(super::parse_cookie_domain("nvisy.com:443").is_err());
+        assert!(super::parse_cookie_domain("").is_err());
     }
 
     #[test]

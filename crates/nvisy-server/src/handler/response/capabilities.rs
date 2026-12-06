@@ -114,4 +114,12 @@ pub struct AuthCapabilities {
     /// sign-in with an OIDC provider. When `false`, only existing accounts can
     /// sign in, so a client should hide its sign-up form.
     pub signup_enabled: bool,
+    /// The public URL of the deployment's web console, such as
+    /// `https://app.example.com`. Links someone else opens in a browser (a
+    /// certificate's verification page, an invite, the desktop sign-in page)
+    /// are built from it. Absent when the deployment does not set it; a client
+    /// then needs the console's URL from elsewhere, and without one builds no
+    /// such links. The API's own address is not the console's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
 }

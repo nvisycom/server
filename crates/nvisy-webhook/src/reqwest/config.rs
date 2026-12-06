@@ -33,7 +33,7 @@ pub struct ReqwestConfig {
     /// User-Agent header to send with requests.
     #[cfg_attr(
         feature = "cli",
-        arg(long = "http-user-agent", env = "HTTP_USER_AGENT")
+        arg(long = "http-user-agent", env = "HTTP_USER_AGENT", value_parser = nvisy_core::parse_non_empty)
     )]
     pub user_agent: Option<String>,
 

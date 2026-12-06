@@ -27,7 +27,6 @@ use nvisy_postgres::query::{
     DetectionDocuments, DetectionEditRepository, DetectionListRow, DetectionPolicy,
     DetectionPolicyVersionRepository, EditWriteOutcome, OutboxRepository,
     WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspacePolicyRepository,
-    WorkspacePolicyVersionRepository,
 };
 use nvisy_postgres::types::{
     AccountRefRow, CursorPage, CursorPagination, DetectionFilter, DetectionStatus, Json, TimeCursor,
@@ -37,7 +36,7 @@ use uuid::Uuid;
 
 use crate::domain::detection_decisions;
 use crate::domain::input::{CreateDetectionInput, DerivedPolicyInput, DetectionSourceInput};
-use crate::domain::json::{encode, parse_policy_definition};
+use crate::domain::json::{encode, policy_to_run};
 use crate::domain::output::{CreatedDetection, FoundDetection, WithPolicies};
 use crate::domain::workspace_policies::resolve_derived_policy;
 use crate::response::{Error, ErrorKind, Resource, Result};
@@ -489,7 +488,8 @@ impl WorkspaceDetectionService {
     }
 
     /// Loads the exact policy definitions a detection was analyzed with, from the
-    /// versions pinned when it ran.
+    /// versions pinned when it ran, in the order it ran them: the engine applies
+    /// rules in that order, first match winning.
     ///
     /// Redaction derives from a detection's base audit, so it must reproduce the
     /// policy versions that produced that audit rather than the policies' current
@@ -500,8 +500,7 @@ impl WorkspaceDetectionService {
     ///
     /// # Errors
     ///
-    /// - `InternalServerError` if a pinned policy version can no longer be loaded,
-    ///   or if a stored policy definition is malformed.
+    /// - `InternalServerError` if a stored policy definition is malformed.
     /// - A database error if a connection or a query fails.
     pub async fn resolve_pinned_policies(
         &self,
@@ -509,20 +508,11 @@ impl WorkspaceDetectionService {
         detection_id: Uuid,
     ) -> Result<Vec<Policy>> {
         let mut conn = self.postgres.get_connection().await?;
-        let version_ids = conn.list_detection_policy_versions(detection_id).await?;
-        let mut policies = Vec::with_capacity(version_ids.len());
-        for version_id in version_ids {
-            let version = conn
-                .find_policy_version(workspace_id, version_id)
-                .await?
-                .ok_or_else(|| {
-                    ErrorKind::InternalServerError
-                        .with_message("A pinned policy version is no longer available")
-                        .with_context(format!("policy_version_id: {version_id}"))
-                })?;
-            policies.push(parse_policy_definition(version.id, version.definition)?);
-        }
-        Ok(policies)
+        conn.list_pinned_policies(workspace_id, detection_id)
+            .await?
+            .into_iter()
+            .map(|pinned| policy_to_run(pinned.version, pinned.display_name))
+            .collect()
     }
 
     /// Commits the detection row, its start event, and its analysis job in one

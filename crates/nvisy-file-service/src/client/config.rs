@@ -17,8 +17,8 @@ use crate::oauth::OAuthApp;
 /// collisions when the four are flattened together.
 ///
 /// The redirect URI is *not* here: the server exposes a single OAuth callback
-/// route shared by every provider, so it is one deployment-wide value
-/// ([`OAuthAppsConfig::redirect_uri`]), not a per-provider one.
+/// route shared by every provider, so it is passed to
+/// [`OAuthAppsConfig::build`], not configured per provider.
 macro_rules! provider_app_config {
     (
         $(#[$meta:meta])*
@@ -38,6 +38,7 @@ macro_rules! provider_app_config {
                     id = $id_long,
                     long = $id_long,
                     env = $id_env,
+                    value_parser = nvisy_core::parse_non_empty,
                     help = concat!($provider, " OAuth app client id. Set with the client secret to enable the connector."),
                 )
             )]
@@ -49,6 +50,7 @@ macro_rules! provider_app_config {
                     id = $secret_long,
                     long = $secret_long,
                     env = $secret_env,
+                    value_parser = nvisy_core::parse_secret,
                     help = concat!($provider, " OAuth app client secret."),
                 )
             )]
@@ -56,23 +58,12 @@ macro_rules! provider_app_config {
         }
 
                 impl $name {
-            /// The [`OAuthApp`], present only when the client id and secret are set
-            /// to non-empty strings and a shared `redirect_uri` is supplied. An
-            /// empty value (e.g. `GOOGLE_DRIVE_CLIENT_ID=` in an env file) counts as
-            /// unset, so a placeholder line does not mark the provider as
-            /// configured.
+            /// The [`OAuthApp`], present only when the client id and secret are
+            /// both set.
             fn to_app(&self, redirect_uri: &str) -> Option<OAuthApp> {
-                let non_empty = |value: Option<&str>| {
-                    value
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned)
-                };
                 Some(OAuthApp {
-                    client_id: non_empty(self.client_id.as_deref())?,
-                    client_secret: Secret::new(non_empty(
-                        self.client_secret.as_ref().map(|secret| secret.expose().as_str()),
-                    )?),
+                    client_id: self.client_id.clone()?,
+                    client_secret: self.client_secret.clone()?,
                     redirect_uri: redirect_uri.to_owned(),
                 })
             }
@@ -117,30 +108,13 @@ provider_app_config!(
     "BOX_CLIENT_SECRET"
 );
 
-/// Deployment configuration for the cloud file-service OAuth apps: a shared
-/// redirect URI plus one credential struct per provider. A provider whose client
-/// id and secret are not both set — or when the shared redirect URI is unset — is
-/// left unconfigured and cannot be connected.
+/// Deployment configuration for the cloud file-service OAuth apps: one
+/// credential struct per provider. A provider whose client id and secret are not
+/// both set, or built without a callback URI, is left unconfigured and cannot be
+/// connected.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct OAuthAppsConfig {
-    /// The OAuth callback URI, shared by every provider.
-    ///
-    /// The server exposes a single connection-OAuth callback route, so all
-    /// providers redirect to the same URI (which must be registered with each
-    /// provider). It differs only by deployment (dev vs prod host), so it is one
-    /// deployment-wide value rather than a per-provider one. When unset, no
-    /// provider can be connected.
-    #[cfg_attr(
-        feature = "cli",
-        arg(
-            id = "file-service-oauth-redirect-uri",
-            long = "file-service-oauth-redirect-uri",
-            env = "FILE_SERVICE_OAUTH_REDIRECT_URI"
-        )
-    )]
-    pub redirect_uri: Option<String>,
-
     /// Google Drive OAuth app.
     #[cfg_attr(feature = "cli", command(flatten))]
     pub google_drive: GoogleDriveConfig,
@@ -156,26 +130,22 @@ pub struct OAuthAppsConfig {
 }
 
 impl OAuthAppsConfig {
-    /// Resolves this configuration into the configured [`OAuthApps`].
+    /// Resolves this configuration into the configured [`OAuthApps`], each
+    /// returning to `redirect_uri`, the callback every provider shares.
     ///
-    /// Every provider is left unconfigured when the shared redirect URI is unset
-    /// or blank — no provider can complete an OAuth flow without the callback.
+    /// Every provider is left unconfigured without a callback: no provider can
+    /// complete an OAuth flow without one.
     #[must_use]
-    pub fn into_apps(self) -> OAuthApps {
-        let redirect_uri = self
-            .redirect_uri
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
+    pub fn into_apps(self, redirect_uri: Option<&str>) -> OAuthApps {
         let Some(redirect_uri) = redirect_uri else {
-            // Warn when a provider is credentialed but the shared redirect URI is
-            // missing: that configuration silently disables every connector, and a
-            // startup warning surfaces the misconfiguration instead of leaving only
-            // a per-request "not configured" error.
+            // Warn when a provider is credentialed but there is no callback: that
+            // configuration silently disables every connector, and a startup
+            // warning surfaces the misconfiguration instead of leaving only a
+            // per-request "not configured" error.
             if self.has_provider_credentials() {
                 tracing::warn!(
-                    "cloud file connectors are configured but FILE_SERVICE_OAUTH_REDIRECT_URI \
-                     is unset; all connectors are disabled until it is set",
+                    "cloud file connectors are configured but have no OAuth callback URI; \
+                     all connectors are disabled until the server's public URL is set",
                 );
             }
             return OAuthApps::default();
@@ -189,8 +159,8 @@ impl OAuthAppsConfig {
         }
     }
 
-    /// Whether any provider has a client id set (non-empty), i.e. at least one
-    /// connector is meant to be configured.
+    /// Whether any provider has a client id set, i.e. at least one connector is
+    /// meant to be configured.
     #[must_use]
     fn has_provider_credentials(&self) -> bool {
         [
@@ -200,17 +170,18 @@ impl OAuthAppsConfig {
             &self.box_app.client_id,
         ]
         .into_iter()
-        .any(|id| id.as_deref().is_some_and(|id| !id.trim().is_empty()))
+        .any(Option::is_some)
     }
 
-    /// Builds a [`FileService`] from this configuration.
+    /// Builds a [`FileService`] from this configuration, each provider returning
+    /// to `redirect_uri`.
     ///
     /// # Errors
     ///
     /// Returns an error if the HTTP client cannot be built (see
     /// [`FileService::new`]).
-    pub fn build(self) -> crate::Result<FileService> {
-        FileService::new(&self.into_apps())
+    pub fn build(self, redirect_uri: Option<&str>) -> crate::Result<FileService> {
+        FileService::new(&self.into_apps(redirect_uri))
     }
 }
 
@@ -219,18 +190,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_is_unset_when_credentials_empty_or_missing() {
+    fn provider_is_unset_when_credentials_are_missing() {
         let config = OAuthAppsConfig {
-            redirect_uri: Some("https://example.com/callback".to_owned()),
             // Both credentials set (non-empty) -> configured.
             google_drive: GoogleDriveConfig {
                 client_id: Some("id".to_owned()),
                 client_secret: Some(Secret::new("secret".to_owned())),
             },
-            // Present but empty/blank (as an env file's `KEY=` yields) -> unset.
+            // Missing id -> unset.
             dropbox: DropboxConfig {
-                client_id: Some(String::new()),
-                client_secret: Some(Secret::new("   ".to_owned())),
+                client_id: None,
+                client_secret: Some(Secret::new("secret".to_owned())),
             },
             // Partially set (missing secret) -> unset.
             onedrive: OneDriveConfig {
@@ -241,7 +211,7 @@ mod tests {
             box_app: BoxConfig::default(),
         };
 
-        let apps = config.into_apps();
+        let apps = config.into_apps(Some("https://example.com/callback"));
         assert!(apps.google_drive.is_some());
         assert!(apps.dropbox.is_none());
         assert!(apps.onedrive.is_none());
@@ -259,7 +229,6 @@ mod tests {
         // Credentials fully set, but no shared redirect URI -> nothing configured,
         // since no provider can complete an OAuth flow without the callback.
         let config = OAuthAppsConfig {
-            redirect_uri: None,
             google_drive: GoogleDriveConfig {
                 client_id: Some("id".to_owned()),
                 client_secret: Some(Secret::new("secret".to_owned())),
@@ -267,7 +236,7 @@ mod tests {
             ..Default::default()
         };
 
-        let apps = config.into_apps();
+        let apps = config.into_apps(None);
         assert!(apps.google_drive.is_none());
     }
 }

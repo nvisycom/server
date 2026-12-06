@@ -117,7 +117,8 @@ Run these from the `docker/` directory. Every command passes
    NATS_TOKEN=...
    S3_ACCESS_KEY_ID=...
    S3_SECRET_ACCESS_KEY=...
-   CORS_ORIGINS=https://app.example.com
+   CONSOLE_URL=https://app.example.com
+   API_URL=https://api.example.com
    ```
 
 4. Start the stack, pulling the `VERSION` image:
@@ -160,7 +161,9 @@ Container ports; in the production stack only the server's is published.
 
 All configuration is provided through environment variables. See
 [`.env.example`](../.env.example) at the repository root for a complete
-reference with defaults and descriptions.
+reference with defaults and descriptions. Any of them can be set in
+`docker/.env`; leave an unused one out rather than setting it empty, as the
+server refuses an empty value.
 
 Four settings depend on the deployment and default to an open,
 directly-exposed instance:
@@ -179,6 +182,29 @@ directly-exposed instance:
 - `SIGNUP_ENABLED` defaults to `true`. Set it to `false` once your accounts
   exist, so no one else can create one by password sign-up or a first OIDC
   sign-in. `/capabilities/auth` reports it as `signupEnabled`.
+
+`CONSOLE_URL` names where your web console is served (e.g.
+`https://app.example.com`). The server derives the rest from it:
+
+- CORS and the sign-in redirect allow the console's origin. `CORS_ORIGINS` and
+  `OIDC_ALLOWED_REDIRECT_ORIGINS` only add other origins.
+- A cloud file connection returns to the console's
+  `FILE_SERVICE_POST_AUTH_REDIRECT_PATH` (`/w/{workspaceHandle}/integrations`
+  by default) once authorized.
+- Each certificate's QR code links to its verification page there.
+- `/capabilities/auth` reports it as `consoleUrl`, so the console builds the
+  links someone else opens (an invite, the desktop sign-in page) from it.
+
+Unset, CORS allows only localhost development origins (unless `CORS_ORIGINS`
+is set), a connection ends on a plain in-page result, and certificates carry no
+link.
+
+`API_URL` names where browsers reach this server (e.g.
+`https://api.example.com`). Each OAuth callback is a route under it, and is the
+URL to register with the provider: `/auth/google/callback` and
+`/auth/microsoft/callback` for sign-in, and `/connections/oauth/callback` for
+every cloud file service. Unset, no sign-in provider or cloud file service is
+enabled.
 
 ## Key Generation
 

@@ -78,8 +78,10 @@ impl NatsClient {
 
         let mut connect_opts = ConnectOptions::new()
             .name(config.name())
-            .ping_interval(config.ping_interval())
-            .token(config.nats_token.expose().clone());
+            .ping_interval(config.ping_interval());
+        if let Some(token) = &config.nats_token {
+            connect_opts = connect_opts.token(token.expose().clone());
+        }
 
         // Set connection timeout if specified
         if let Some(timeout) = config.nats_connect_timeout {

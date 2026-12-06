@@ -30,11 +30,14 @@ use uuid::Uuid;
 use crate::ServiceArgs;
 use crate::extract::AuthClaims;
 use crate::handler::{CustomRoutes, routes};
+pub use crate::middleware::specification::check::{
+    DescriptionFinding, RustSyntax, rust_in_descriptions,
+};
 use crate::middleware::{OpenApiConfig, RouterOpenApiExt, UploadConfig};
 use crate::response::CookieConfig;
 use crate::service::{
-    AuthKeys, AuthKeysConfig, CryptoConfig, CryptoService, EngineConfig, FileConnectorsConfig,
-    HealthConfig, IntegrationConfig, OidcConfig, ServiceState, SignupConfig,
+    ApiConfig, AuthKeys, AuthKeysConfig, ConsoleConfig, CryptoConfig, CryptoService, EngineConfig,
+    FileConnectorsConfig, HealthConfig, IntegrationConfig, OidcConfig, ServiceState, SignupConfig,
 };
 use crate::worker::WorkerSet;
 use crate::worker::purge::PurgeConfig;
@@ -138,6 +141,8 @@ impl TestApp {
             upload: UploadConfig::default(),
             cookie: CookieConfig::default(),
             signup: SignupConfig::default(),
+            console: ConsoleConfig::default(),
+            api: ApiConfig::default(),
         };
         configure(&mut args);
 

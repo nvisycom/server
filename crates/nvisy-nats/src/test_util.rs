@@ -50,7 +50,7 @@ impl TestNats {
                 .await
                 .expect("failed to resolve container port");
             let url = format!("nats://127.0.0.1:{port}");
-            let client = NatsClient::connect(NatsConfig::new(url.clone(), String::new()))
+            let client = NatsClient::connect(NatsConfig::new(url.clone()))
                 .await
                 .expect("failed to connect to the test NATS server");
             (container, client, url)

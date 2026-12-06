@@ -3,7 +3,7 @@
 #![doc = include_str!("../README.md")]
 
 #[cfg(feature = "cli")]
-mod duration;
+mod config;
 mod error;
 pub mod health;
 #[cfg(feature = "reqwest")]
@@ -16,7 +16,7 @@ pub mod test_util;
 mod transfer;
 
 #[cfg(feature = "cli")]
-pub use duration::parse_duration;
+pub use config::{parse_duration, parse_http_url, parse_non_empty, parse_origin, parse_secret};
 pub use error::{BoxedError, Error, ErrorKind, Result, kind_for_status};
 pub use secret::{REDACTED, Secret};
 pub use transfer::{ByteStream, FileUpload};

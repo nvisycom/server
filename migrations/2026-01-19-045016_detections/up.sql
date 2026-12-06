@@ -289,7 +289,13 @@ CREATE TABLE workspace_detection_policy_versions (
     -- resolved within the run's workspace, so a foreign version is never recorded.
     policy_version_id   UUID        NOT NULL REFERENCES workspace_policy_versions (id) ON DELETE RESTRICT,
 
-    PRIMARY KEY (detection_id, policy_version_id)
+    -- Where the policy came in the analysis's policy list, from 0. The engine
+    -- applies rules in that order, first match winning, so a redaction applies
+    -- the pinned policies in it too.
+    position            INTEGER     NOT NULL CHECK (position >= 0),
+
+    PRIMARY KEY (detection_id, policy_version_id),
+    UNIQUE (detection_id, position)
 );
 
 -- Back the policy-version foreign key (so a version delete attempt is checked
@@ -300,6 +306,7 @@ CREATE INDEX workspace_detection_policy_versions_version_idx
 COMMENT ON TABLE workspace_detection_policy_versions IS 'The exact policy versions a detection''s analysis ran against; pins a detection to reproducible config.';
 COMMENT ON COLUMN workspace_detection_policy_versions.detection_id IS 'Detection whose analysis pinned these versions';
 COMMENT ON COLUMN workspace_detection_policy_versions.policy_version_id IS 'Policy version the analysis consumed';
+COMMENT ON COLUMN workspace_detection_policy_versions.position IS 'Where the policy came in the analysis''s policy list, from 0';
 
 -- Detection run events feed the activity log, webhooks, and (for terminal
 -- completion/failure) in-app notifications.

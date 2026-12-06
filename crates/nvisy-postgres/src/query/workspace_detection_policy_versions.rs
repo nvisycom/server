@@ -10,7 +10,7 @@ use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use uuid::Uuid;
 
-use crate::model::DetectionPolicyVersion;
+use crate::model::{DetectionPolicyVersion, WorkspacePolicyVersion};
 use crate::types::PolicyKind;
 use crate::{PgConnection, Result, schema};
 
@@ -29,9 +29,19 @@ pub struct DetectionPolicy {
     pub version_number: i32,
 }
 
+/// A policy version a detection pinned, with its policy's name now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinnedPolicy {
+    /// The version the analysis ran.
+    pub version: WorkspacePolicyVersion,
+    /// The policy's display name now.
+    pub display_name: String,
+}
+
 /// Repository for the detection policy-version pin table.
 pub trait DetectionPolicyVersionRepository {
-    /// Records the policy versions a detection's analysis ran against.
+    /// Records the policy versions a detection's analysis ran against, in the
+    /// order it ran them.
     ///
     /// Run inside the transaction that commits the analysis so the pins commit
     /// with it. A repeat of the same `(detection, version)` is ignored. The caller
@@ -43,11 +53,14 @@ pub trait DetectionPolicyVersionRepository {
         version_ids: &[Uuid],
     ) -> impl Future<Output = Result<()>> + Send;
 
-    /// Lists the policy-version ids a detection pinned.
-    fn list_detection_policy_versions(
+    /// Lists the policy versions a detection in `workspace_id` pinned, in the
+    /// order its analysis ran them, each with its policy's name now. A policy
+    /// since deleted is still listed.
+    fn list_pinned_policies(
         &mut self,
+        workspace_id: Uuid,
         detection_id: Uuid,
-    ) -> impl Future<Output = Result<Vec<Uuid>>> + Send;
+    ) -> impl Future<Output = Result<Vec<PinnedPolicy>>> + Send;
 
     /// Lists the policies each of `detection_ids` ran under, at the versions
     /// they pinned, ordered by detection, then by display name. A policy since
@@ -73,9 +86,11 @@ impl DetectionPolicyVersionRepository for PgConnection {
 
         let rows: Vec<DetectionPolicyVersion> = dedup(version_ids)
             .into_iter()
-            .map(|policy_version_id| DetectionPolicyVersion {
+            .zip(0..)
+            .map(|(policy_version_id, position)| DetectionPolicyVersion {
                 detection_id,
                 policy_version_id,
+                position,
             })
             .collect();
 
@@ -88,14 +103,33 @@ impl DetectionPolicyVersionRepository for PgConnection {
         Ok(())
     }
 
-    async fn list_detection_policy_versions(&mut self, detection_id: Uuid) -> Result<Vec<Uuid>> {
-        use schema::workspace_detection_policy_versions::{self, dsl};
+    async fn list_pinned_policies(
+        &mut self,
+        workspace_id: Uuid,
+        detection_id: Uuid,
+    ) -> Result<Vec<PinnedPolicy>> {
+        use schema::{
+            workspace_detection_policy_versions as pins, workspace_policies as policies,
+            workspace_policy_versions as versions,
+        };
 
-        Ok(workspace_detection_policy_versions::table
-            .filter(dsl::detection_id.eq(detection_id))
-            .select(dsl::policy_version_id)
+        let rows: Vec<(WorkspacePolicyVersion, String)> = pins::table
+            .inner_join(versions::table)
+            .inner_join(policies::table.on(policies::id.eq(versions::policy_id)))
+            .filter(pins::detection_id.eq(detection_id))
+            .filter(versions::workspace_id.eq(workspace_id))
+            .order(pins::position)
+            .select((WorkspacePolicyVersion::as_select(), policies::display_name))
             .load(self)
-            .await?)
+            .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(version, display_name)| PinnedPolicy {
+                version,
+                display_name,
+            })
+            .collect())
     }
 
     async fn list_detection_policies(
@@ -170,18 +204,20 @@ mod tests {
             )
             .await?;
 
-        // A repeated version id is deduplicated.
+        // A repeated version id is deduplicated, keeping its first place.
         conn.record_detection_policy_versions(
             detection.id,
-            &[first.version.id, second.version.id, first.version.id],
+            &[second.version.id, first.version.id, second.version.id],
         )
         .await?;
 
-        let mut pinned = conn.list_detection_policy_versions(detection.id).await?;
-        pinned.sort();
-        let mut expected = vec![first.version.id, second.version.id];
-        expected.sort();
-        assert_eq!(pinned, expected);
+        // Each version is listed once, in the order it was recorded.
+        let pinned = conn
+            .list_pinned_policies(seeded.workspace_id, detection.id)
+            .await?;
+        let versions: Vec<_> = pinned.iter().map(|pinned| pinned.version.id).collect();
+        assert_eq!(versions, [second.version.id, first.version.id]);
+        assert_eq!(pinned[0].display_name, second.policy.display_name);
 
         // Each pinned policy lists with its version, and no other detection's.
         let listed = conn.list_detection_policies(&[detection.id]).await?;
@@ -201,7 +237,7 @@ mod tests {
         conn.record_detection_policy_versions(detection.id, &[first.version.id])
             .await?;
         assert_eq!(
-            conn.list_detection_policy_versions(detection.id)
+            conn.list_pinned_policies(seeded.workspace_id, detection.id)
                 .await?
                 .len(),
             2
@@ -226,8 +262,9 @@ mod tests {
         conn.record_detection_policy_versions(detection.id, &[])
             .await?;
         assert_eq!(
-            conn.list_detection_policy_versions(detection.id).await?,
-            Vec::<uuid::Uuid>::new()
+            conn.list_pinned_policies(seeded.workspace_id, detection.id)
+                .await?,
+            []
         );
         Ok(())
     }

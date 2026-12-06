@@ -2,12 +2,13 @@
 //! browser-driven flow (OIDC sign-in/link/reauth, cloud-file OAuth).
 //!
 //! An OIDC flow checks its redirect target against the allow-list when it
-//! starts. The cloud-file OAuth target is the deployment's configured frontend
-//! URL, checked to be absolute at startup. When no target is configured, a
-//! minimal self-describing fallback is rendered instead of redirecting.
+//! starts. The cloud-file OAuth target is a page of the deployment's console.
+//! When there is no target, a minimal self-describing fallback is rendered
+//! instead of redirecting.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
+use url::Url;
 
 use crate::response::ErrorKind;
 
@@ -68,7 +69,7 @@ impl RedirectResult<'_> {
         // fragment are assembled and encoded correctly, rather than by string
         // concatenation that could mishandle an existing query or fragment.
         if let Some(base) = base
-            && let Ok(mut url) = url::Url::parse(base)
+            && let Ok(mut url) = Url::parse(base)
         {
             url.query_pairs_mut().append_pair("signin", status);
             match placement {
@@ -111,30 +112,15 @@ impl RedirectResult<'_> {
     }
 }
 
-/// Returns the browser to the frontend after a cloud-file OAuth flow.
+/// Returns the browser to `target` after a cloud-file OAuth flow, with the
+/// outcome appended as a `connection=success|error` query.
 ///
-/// A `{workspaceHandle}` placeholder in the configured base is substituted with
-/// `workspace_handle` when known (i.e. on success), so a base like
-/// `https://app/w/{workspaceHandle}/integrations` lands on the workspace's page.
-/// The outcome is appended as a `connection=success|error` query. When no
-/// frontend URL is configured, renders a minimal in-page result instead of a
-/// redirect — a browser blocks a top-level navigation to a `data:` URL, so a
-/// `data:` `Location` would show the user nothing.
-pub(crate) fn connection_result_redirect(
-    base: Option<&str>,
-    status: &str,
-    workspace_handle: Option<&str>,
-) -> Response {
-    let target = base.and_then(|base| {
-        let base = match workspace_handle {
-            Some(handle) => base.replace("{workspaceHandle}", handle),
-            None => base.to_owned(),
-        };
-        let mut url = url::Url::parse(&base).ok()?;
+/// Without a target, renders a minimal in-page result instead of a redirect: a
+/// browser blocks a top-level navigation to a `data:` URL, so a `data:`
+/// `Location` would show the user nothing.
+pub(crate) fn connection_result_redirect(target: Option<Url>, status: &str) -> Response {
+    if let Some(mut url) = target {
         url.query_pairs_mut().append_pair("connection", status);
-        Some(url)
-    });
-    if let Some(url) = target {
         Redirect::to(url.as_str()).into_response()
     } else {
         let body = format!("Cloud file connection {status}. You can close this window.");

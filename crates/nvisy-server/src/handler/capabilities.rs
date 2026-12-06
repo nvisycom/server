@@ -24,7 +24,9 @@ use crate::handler::response::{
     AuthCapabilities, ConnectorCapabilities, FormatCapabilities, InferenceCapabilities,
     RecognizerCatalog, SupportedFormat,
 };
-use crate::service::{EngineService, OidcService, ServiceState, SignupConfig, format_modality};
+use crate::service::{
+    ConsoleConfig, EngineService, OidcService, ServiceState, SignupConfig, format_modality,
+};
 
 /// Lists the deployment's supported labels (the built-in taxonomy).
 async fn list_labels(_: AuthState) -> Json<LabelCatalog> {
@@ -140,6 +142,7 @@ fn list_formats_docs(op: TransformOperation) -> TransformOperation {
 async fn list_auth(
     State(oidc): State<OidcService>,
     State(signup): State<SignupConfig>,
+    State(console): State<ConsoleConfig>,
 ) -> Json<AuthCapabilities> {
     // Password is always available; the configured OIDC providers follow.
     let mut methods = vec![IdentityProvider::Password];
@@ -147,6 +150,7 @@ async fn list_auth(
     Json(AuthCapabilities {
         methods,
         signup_enabled: signup.enabled,
+        console_url: console.url().map(str::to_owned),
     })
 }
 
@@ -155,8 +159,9 @@ fn list_auth_docs(op: TransformOperation) -> TransformOperation {
         .description(
             "Returns the deployment's available sign-in methods: whether password sign-in is \
              enabled and which OIDC providers are configured, and whether new accounts can be \
-             created (`signupEnabled`). Unauthenticated, so a login screen can render the right \
-             buttons, and hide sign-up when it is disabled, before anyone signs in.",
+             created (`signupEnabled`), and where the deployment's web console lives \
+             (`consoleUrl`). Unauthenticated, so a login screen can render the right buttons, \
+             and hide sign-up when it is disabled, before anyone signs in.",
         )
         .response::<200, Json<AuthCapabilities>>()
 }
@@ -248,9 +253,9 @@ mod tests {
 
     #[tokio::test]
     async fn formats_report_what_the_engine_decodes() {
-        use crate::service::{EngineConfig, EngineService};
+        use crate::service::{ConsoleConfig, EngineConfig, EngineService};
 
-        let engine = EngineService::from_config(EngineConfig::default())
+        let engine = EngineService::from_config(EngineConfig::default(), ConsoleConfig::default())
             .await
             .expect("default engine builds");
         let capabilities = super::format_capabilities(&engine);

@@ -30,7 +30,7 @@ default = []
 schema = ["dep:schemars"]
 
 # CLI support: derives clap value/arg types on core config types and provides
-# the duration parser config flags use.
+# the value parsers config flags use.
 cli = ["dep:clap", "dep:jiff"]
 
 # Test support: the container-boot limiter shared by every test harness.

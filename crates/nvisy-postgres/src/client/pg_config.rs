@@ -30,7 +30,7 @@ use crate::{Error, PgClient, Result, TRACING_TARGET_CONNECTION};
 #[must_use = "database configurations must be used to create connection pools"]
 pub struct PgConfig {
     /// `PostgreSQL` connection URL
-    #[cfg_attr(feature = "cli", arg(long = "postgres-url", env = "POSTGRES_URL"))]
+    #[cfg_attr(feature = "cli", arg(long = "postgres-url", env = "POSTGRES_URL", value_parser = nvisy_core::parse_non_empty))]
     pub postgres_url: String,
 
     /// Maximum number of connections in the pool (2-16)

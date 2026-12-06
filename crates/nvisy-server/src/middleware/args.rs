@@ -21,8 +21,9 @@ use axum_client_ip::ClientIpSource;
 use crate::args::TRACING_TARGET_CONFIG;
 use crate::middleware::{
     CorsConfig, OpenApiConfig, RecoveryConfig, RouterObservabilityExt, RouterOpenApiExt,
-    RouterRecoveryExt, RouterSecurityExt, SecurityHeadersConfig, UploadConfig,
+    RouterRecoveryExt, RouterSecurityExt, SecurityHeadersConfig,
 };
+use crate::service::ServiceState;
 
 /// The HTTP-middleware configs applied to the router.
 ///
@@ -73,19 +74,13 @@ impl Default for MiddlewareArgs {
 }
 
 impl MiddlewareArgs {
-    /// Logs the middleware configuration at info level.
+    /// Logs the middleware configuration at info level. CORS is logged when its
+    /// layer is built, since its origins include the console's.
     ///
     /// A binary calls this to echo its resolved middleware settings at startup; a
     /// downstream that flattens `MiddlewareArgs` gets the same echo without
     /// re-implementing it.
     pub fn log(&self) {
-        tracing::info!(
-            target: TRACING_TARGET_CONFIG,
-            origins = ?self.cors.allowed_origins,
-            credentials = self.cors.allow_credentials,
-            "CORS configuration"
-        );
-
         tracing::info!(
             target: TRACING_TARGET_CONFIG,
             openapi_path = %self.openapi.open_api_json,
@@ -113,24 +108,23 @@ pub trait RouterMiddlewareExt<S> {
     /// limits, observability, and recovery — the full standard stack, in the
     /// order the server applies them.
     ///
-    /// `upload` supplies the request-body limits (it lives on [`ServiceArgs`], so
-    /// pass `service.upload`). Security headers use their defaults; a binary
-    /// needing custom headers should apply the individual `with_*` layers itself.
-    ///
-    /// [`ServiceArgs`]: crate::ServiceArgs
-    fn with_middleware(self, middleware: &MiddlewareArgs, upload: &UploadConfig) -> Router<S>;
+    /// `state` supplies the request-body limits and the console, whose origin
+    /// CORS always allows. Security headers use their defaults; a binary needing
+    /// custom headers should apply the individual `with_*` layers itself.
+    fn with_middleware(self, middleware: &MiddlewareArgs, state: &ServiceState) -> Router<S>;
 }
 
 impl<S> RouterMiddlewareExt<S> for ApiRouter<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    fn with_middleware(self, middleware: &MiddlewareArgs, upload: &UploadConfig) -> Router<S> {
+    fn with_middleware(self, middleware: &MiddlewareArgs, state: &ServiceState) -> Router<S> {
         self.with_open_api(&middleware.openapi)
             .with_metrics()
             .with_security(
                 &middleware.cors,
-                upload,
+                &state.console,
+                &state.upload,
                 &SecurityHeadersConfig::default(),
                 &middleware.client_ip_source,
             )

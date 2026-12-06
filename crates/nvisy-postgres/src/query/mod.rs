@@ -59,7 +59,9 @@ pub use workspace_connection_schedule::WorkspaceConnectionScheduleRepository;
 pub use workspace_connection_syncs::WorkspaceConnectionSyncRepository;
 pub use workspace_connections::{ScheduledConnection, WorkspaceConnectionRepository};
 pub use workspace_detection_edits::{DetectionEditRepository, EditWriteOutcome};
-pub use workspace_detection_policy_versions::{DetectionPolicy, DetectionPolicyVersionRepository};
+pub use workspace_detection_policy_versions::{
+    DetectionPolicy, DetectionPolicyVersionRepository, PinnedPolicy,
+};
 pub use workspace_detections::{
     DetectionDocuments, DetectionListRow, DetectionSummary, DetectionTreeRow,
     WorkspaceDetectionRepository,

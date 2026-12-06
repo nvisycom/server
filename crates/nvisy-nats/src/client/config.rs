@@ -12,17 +12,17 @@ use nvisy_core::{REDACTED, Secret};
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct NatsConfig {
     /// NATS server URL (comma-separated for clustering)
-    #[cfg_attr(feature = "cli", arg(long = "nats-url", env = "NATS_URL"))]
+    #[cfg_attr(feature = "cli", arg(long = "nats-url", env = "NATS_URL", value_parser = nvisy_core::parse_non_empty))]
     pub nats_url: String,
 
-    /// Authentication token
-    #[cfg_attr(feature = "cli", arg(long = "nats-token", env = "NATS_TOKEN"))]
-    pub nats_token: Secret<String>,
+    /// Authentication token. Absent when the server does not require one.
+    #[cfg_attr(feature = "cli", arg(long = "nats-token", env = "NATS_TOKEN", value_parser = nvisy_core::parse_secret))]
+    pub nats_token: Option<Secret<String>>,
 
     /// Client connection name for debugging and monitoring
     #[cfg_attr(
         feature = "cli",
-        arg(long = "nats-client-name", env = "NATS_CLIENT_NAME")
+        arg(long = "nats-client-name", env = "NATS_CLIENT_NAME", value_parser = nvisy_core::parse_non_empty)
     )]
     pub nats_client_name: Option<String>,
 
@@ -76,16 +76,23 @@ const DEFAULT_RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
 
 impl NatsConfig {
-    /// Create a new configuration with a single server URL and token.
-    pub fn new(server_url: impl Into<String>, token: impl Into<String>) -> Self {
+    /// Creates a configuration for `server_url`, without a token.
+    pub fn new(server_url: impl Into<String>) -> Self {
         Self {
             nats_url: server_url.into(),
-            nats_token: Secret::new(token.into()),
+            nats_token: None,
             nats_client_name: None,
             nats_connect_timeout: None,
             nats_request_timeout: None,
             nats_max_reconnects: None,
         }
+    }
+
+    /// Authenticates with `token`.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.nats_token = Some(Secret::new(token.into()));
+        self
     }
 
     /// The server URL(s) with any embedded credentials (`user:pass@`) masked in
@@ -141,10 +148,8 @@ mod tests {
 
     #[test]
     fn redacted_url_masks_credentials_in_every_entry() {
-        let config = NatsConfig::new(
-            "nats://user:pass@a:4222,nats://b:4222,tls://tok@c:4222",
-            "token",
-        );
+        let config = NatsConfig::new("nats://user:pass@a:4222,nats://b:4222,tls://tok@c:4222")
+            .with_token("token");
         assert_eq!(
             config.redacted_url(),
             "nats://<redacted>@a:4222,nats://b:4222,tls://<redacted>@c:4222"
@@ -154,9 +159,12 @@ mod tests {
 
     #[test]
     fn test_new_config() {
-        let config = NatsConfig::new("nats://localhost:4222", "my-token");
+        let config = NatsConfig::new("nats://localhost:4222").with_token("my-token");
         assert_eq!(config.nats_url, "nats://localhost:4222");
-        assert_eq!(config.nats_token.expose(), "my-token");
+        assert_eq!(
+            config.nats_token.as_ref().map(Secret::expose),
+            Some(&"my-token".to_owned())
+        );
         assert_eq!(config.name(), "nvisy-nats");
         assert_eq!(config.nats_connect_timeout, None);
         assert_eq!(config.nats_request_timeout, None);
@@ -165,14 +173,14 @@ mod tests {
 
     #[test]
     fn test_unlimited_reconnects() {
-        let mut config = NatsConfig::new("nats://localhost:4222", "token");
+        let mut config = NatsConfig::new("nats://localhost:4222");
         config.nats_max_reconnects = Some(0);
         assert_eq!(config.max_reconnects_option(), None); // Unlimited
     }
 
     #[test]
     fn test_default_values() {
-        let config = NatsConfig::new("nats://localhost:4222", "token");
+        let config = NatsConfig::new("nats://localhost:4222");
         assert_eq!(config.name(), DEFAULT_NAME);
         assert_eq!(config.reconnect_delay(), DEFAULT_RECONNECT_DELAY);
         assert_eq!(config.ping_interval(), DEFAULT_PING_INTERVAL);

@@ -6,6 +6,12 @@
 //! state. A wrapping binary can `#[clap(flatten)]` this struct instead of
 //! re-declaring the individual config types.
 //!
+//! A config is valid once parsed: every flag that takes a typed value names a
+//! `value_parser` (see `nvisy_core::parse_http_url` and its siblings), so a
+//! malformed or empty value fails at startup with an error naming the flag.
+//! Services are built from a parsed config and never re-validate it, and an
+//! unset optional setting is absent, never an empty string.
+//!
 //! The webhook client is deliberately *not* part of the aggregate: it is a
 //! pluggable [`WebhookService`], passed to [`ServiceState::from_config`] so a
 //! caller can choose its own implementation.
@@ -20,8 +26,8 @@ use nvisy_postgres::PgConfig;
 use crate::middleware::UploadConfig;
 use crate::response::CookieConfig;
 use crate::service::{
-    AuthKeysConfig, CryptoConfig, EngineConfig, FileConnectorsConfig, HealthConfig,
-    IntegrationConfig, OidcConfig, S3Config, SignupConfig,
+    ApiConfig, AuthKeysConfig, ConsoleConfig, CryptoConfig, EngineConfig, FileConnectorsConfig,
+    HealthConfig, IntegrationConfig, OidcConfig, S3Config, SignupConfig,
 };
 use crate::worker::purge::PurgeConfig;
 
@@ -104,6 +110,14 @@ pub struct ServiceArgs {
     /// Sign-up policy (whether new accounts can be created).
     #[cfg_attr(feature = "cli", clap(flatten, next_help_heading = "Sign-up"))]
     pub signup: SignupConfig,
+
+    /// Where the deployment's web console lives.
+    #[cfg_attr(feature = "cli", clap(flatten, next_help_heading = "Web console"))]
+    pub console: ConsoleConfig,
+
+    /// Where the deployment's API is served.
+    #[cfg_attr(feature = "cli", clap(flatten, next_help_heading = "API"))]
+    pub api: ApiConfig,
 }
 
 impl ServiceArgs {
@@ -113,6 +127,13 @@ impl ServiceArgs {
     /// downstream that flattens `ServiceArgs` gets the same echo without
     /// re-implementing it.
     pub fn log(&self) {
+        tracing::info!(
+            target: TRACING_TARGET_CONFIG,
+            console_url = self.console.url(),
+            api_url = self.api.url(),
+            "Public URLs"
+        );
+
         tracing::info!(
             target: TRACING_TARGET_CONFIG,
             max_body_bytes = self.upload.max_body_bytes,

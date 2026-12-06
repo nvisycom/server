@@ -20,6 +20,7 @@ use super::config::{self, EngineConfig};
 use super::error::UnknownFormatToken;
 use super::modality::{DocumentModality, format_modality};
 use crate::Result;
+use crate::service::ConsoleConfig;
 
 /// The redaction engine, injectable via [`State`].
 ///
@@ -47,7 +48,7 @@ impl EngineService {
     ///
     /// - A configuration error if a `config_path` is set but the provider config
     ///   file cannot be read or parsed.
-    pub async fn from_config(config: EngineConfig) -> Result<Self> {
+    pub async fn from_config(config: EngineConfig, console: ConsoleConfig) -> Result<Self> {
         let deployment = match config.config_path {
             Some(path) => config::load(&path).await?,
             None => Deployment::default(),
@@ -56,7 +57,7 @@ impl EngineService {
         let engine = Engine::new(Provider::new(deployment));
         let certificates = CertificateIssuer {
             issuer: config.certificate_issuer,
-            verify_url: config.certificate_verify_url,
+            console,
         };
         Ok(Self {
             engine,
