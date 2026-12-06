@@ -40,12 +40,16 @@ pub(crate) enum Keys {
 }
 
 impl Keys {
-    /// What the keys of the object under `key` are, in an object whose keys
-    /// are `self`, or `None` when that value is literal data (a `const`,
-    /// `enum`, `default` or example), whose `description` is data too.
-    pub(crate) fn under(self, key: &str) -> Option<Self> {
+    /// What the keys of `value`, under `key`, are, in an object whose keys are
+    /// `self`, or `None` when `value` is literal data (a `const`, `enum`,
+    /// `default` or example), whose `description` is data too.
+    ///
+    /// `examples` is both: a schema's is an array of literal values, while an
+    /// `OpenAPI` media type's or parameter's maps names to Example Objects,
+    /// each with a `description` to strip and a literal `value`.
+    pub(crate) fn under(self, key: &str, value: &Value) -> Option<Self> {
         /// Keywords whose value is literal data.
-        const LITERALS: [&str; 6] = ["const", "enum", "default", "example", "examples", "value"];
+        const LITERALS: [&str; 5] = ["const", "enum", "default", "example", "value"];
         /// Keywords whose value maps names to objects of keywords.
         const NAMED: [&str; 13] = [
             "properties",
@@ -66,6 +70,7 @@ impl Keys {
         match self {
             Self::NamedMaps => Some(Self::Names),
             Self::Keywords if LITERALS.contains(&key) => None,
+            Self::Keywords if key == "examples" => value.is_object().then_some(Self::Names),
             Self::Keywords if key == "components" => Some(Self::NamedMaps),
             Self::Keywords if NAMED.contains(&key) => Some(Self::Names),
             Self::Names | Self::Keywords => Some(Self::Keywords),
@@ -83,7 +88,7 @@ fn walk(value: &mut Value, keys: Keys) {
                         *text = strip(text, &mut Vec::new());
                     }
                     value => {
-                        if let Some(keys) = keys.under(key) {
+                        if let Some(keys) = keys.under(key, value) {
                             walk(value, keys);
                         }
                     }
@@ -408,7 +413,14 @@ mod tests {
             "$defs": { "default": { "description": "A [`Tag`]." } },
             "paths": { "/tags": { "get": { "responses": {
                 "default": { "description": "A [`Tag`]." },
+                "200": { "content": { "application/json": { "examples": {
+                    "sample": {
+                        "description": "A [`Tag`].",
+                        "value": { "description": "[`Tag`]" },
+                    },
+                } } } },
             } } } },
+            "examples": [{ "description": "[`Tag`]" }],
         });
         plain_descriptions(&mut document);
         assert_eq!(document["description"], "A `Label`.");
@@ -436,6 +448,21 @@ mod tests {
         assert_eq!(
             document.pointer("/paths/~1tags/get/responses/default/description"),
             Some(&json!("A `Tag`."))
+        );
+        // An Example Object is documented; its value and a schema's examples
+        // are data.
+        let example = "/paths/~1tags/get/responses/200/content/application~1json/examples/sample";
+        assert_eq!(
+            document.pointer(&format!("{example}/description")),
+            Some(&json!("A `Tag`."))
+        );
+        assert_eq!(
+            document.pointer(&format!("{example}/value/description")),
+            Some(&json!("[`Tag`]"))
+        );
+        assert_eq!(
+            document.pointer("/examples/0/description"),
+            Some(&json!("[`Tag`]"))
         );
     }
 }

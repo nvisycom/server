@@ -168,7 +168,7 @@ fn walk(
                     && let Value::String(text) = value
                 {
                     describe(text, path, names, findings);
-                } else if let Some(keys) = keys.under(key) {
+                } else if let Some(keys) = keys.under(key, value) {
                     walk(value, keys, path, names, findings);
                 }
                 path.truncate(len);
@@ -241,9 +241,15 @@ fn tilde_fences(text: &str) -> (Vec<&str>, String) {
     let mut blocks = Vec::new();
     let mut rest = String::with_capacity(text.len());
     let mut open = None;
+    let mut backticks = false;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let fence = line.trim_start().starts_with("~~~");
+        let trimmed = line.trim_start();
+        // A `~~~` inside a backtick fence is the example's text, not a fence.
+        if open.is_none() && trimmed.starts_with("```") {
+            backticks = !backticks;
+        }
+        let fence = !backticks && trimmed.starts_with("~~~");
         match open {
             Some(start) if fence => {
                 blocks.push(text[start..at + line.len()].trim_end());
@@ -453,6 +459,17 @@ mod tests {
         ] {
             assert_eq!(found(text), [(kind, fragment.to_owned())], "{text}");
         }
+    }
+
+    #[test]
+    fn a_tilde_inside_a_backtick_example_is_not_a_fence() {
+        assert_eq!(
+            found("Written as:\n\n```text\n~~~\n```\nIts `u32` count."),
+            [
+                (RustSyntax::Example, "```text\n~~~\n```".to_owned()),
+                (RustSyntax::Type, "`u32`".to_owned()),
+            ]
+        );
     }
 
     #[test]
