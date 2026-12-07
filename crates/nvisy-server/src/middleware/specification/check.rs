@@ -10,7 +10,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use super::description::{Keys, code_span, strip};
+use super::description::{Keys, code_span, fenced_lines, strip};
 
 /// Reports the Rust left in the descriptions of a JSON document.
 ///
@@ -206,13 +206,13 @@ fn describe(
     for link in &links {
         push(RustSyntax::Link, link);
     }
+    // An example is found whole; what it holds is not reported again.
+    let (blocks, plain) = fenced_blocks(&plain);
+    for block in &blocks {
+        push(RustSyntax::Example, block);
+    }
     for attribute in attributes(&plain) {
         push(RustSyntax::Attribute, attribute);
-    }
-
-    let (blocks, plain) = tilde_fences(&plain);
-    for block in blocks {
-        push(RustSyntax::Example, block);
     }
     let mut rest = plain.as_str();
     while let Some(at) = rest.find('`') {
@@ -235,36 +235,25 @@ fn describe(
     prose(rest, &mut push);
 }
 
-/// The `~~~` fenced blocks in `text`, each through its closing fence, and
-/// the text around them. A backtick fence is a code span, found as one.
-fn tilde_fences(text: &str) -> (Vec<&str>, String) {
+/// The fenced code blocks in `text`, each with its fences, and the text
+/// around them.
+fn fenced_blocks(text: &str) -> (Vec<String>, String) {
+    let lines = fenced_lines(text);
     let mut blocks = Vec::new();
-    let mut rest = String::with_capacity(text.len());
-    let mut open = None;
-    let mut backticks = false;
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        // A `~~~` inside a backtick fence is the example's text, not a fence.
-        if open.is_none() && trimmed.starts_with("```") {
-            backticks = !backticks;
+    let mut rest = Vec::new();
+    for run in lines.chunk_by(|(a, _), (b, _)| a == b) {
+        let text = run
+            .iter()
+            .map(|(_, line)| *line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if run[0].0.is_some() {
+            blocks.push(text.trim_end().to_owned());
+        } else {
+            rest.push(text);
         }
-        let fence = !backticks && trimmed.starts_with("~~~");
-        match open {
-            Some(start) if fence => {
-                blocks.push(text[start..at + line.len()].trim_end());
-                open = None;
-            }
-            Some(_) => {}
-            None if fence => open = Some(at),
-            None => rest.push_str(line),
-        }
-        at += line.len();
     }
-    if let Some(start) = open {
-        blocks.push(text[start..].trim_end());
-    }
-    (blocks, rest)
+    (blocks, rest.join("\n"))
 }
 
 /// Every attribute (`#[...]`) in `text`, through its closing bracket.
@@ -456,6 +445,11 @@ mod tests {
                 RustSyntax::Example,
                 "~~~\nlet x: Option<u32> = None;\n~~~",
             ),
+            (
+                "An example:\n\n```\n#[derive(Debug)]\nstruct Tag;\n```",
+                RustSyntax::Example,
+                "```\n#[derive(Debug)]\nstruct Tag;\n```",
+            ),
         ] {
             assert_eq!(found(text), [(kind, fragment.to_owned())], "{text}");
         }
@@ -468,6 +462,17 @@ mod tests {
             [
                 (RustSyntax::Example, "```text\n~~~\n```".to_owned()),
                 (RustSyntax::Type, "`u32`".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fence_closes_on_as_many_of_its_own_marker() {
+        assert_eq!(
+            found("Written as:\n\n````text\n```\n````\n~~~\nlet x = 1;\n~~~"),
+            [
+                (RustSyntax::Example, "````text\n```\n````".to_owned()),
+                (RustSyntax::Example, "~~~\nlet x = 1;\n~~~".to_owned()),
             ]
         );
     }

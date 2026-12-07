@@ -104,21 +104,12 @@ fn walk(value: &mut Value, keys: Keys) {
 /// does, each link it held pushed onto `links` as written.
 pub(crate) fn strip(text: &str, links: &mut Vec<String>) -> String {
     // Each defined label, and whether its links are stripped: a link to the
-    // web is kept. Each line, and whether it is inside a fenced code block
-    // (``` or ~~~), whose lines are kept as written.
+    // web is kept. Each line, and whether it is in a fenced code block, whose
+    // lines are kept as written.
     let mut labels = HashMap::new();
     let mut rows: Vec<(bool, &str)> = Vec::new();
-    let mut fence: Option<&str> = None;
-    for line in text.lines() {
-        let marker = ["```", "~~~"]
-            .into_iter()
-            .find(|marker| line.trim_start().starts_with(marker));
-        let code = fence.is_some() || marker.is_some();
-        match (fence, marker) {
-            (None, Some(marker)) => fence = Some(marker),
-            (Some(open), Some(marker)) if open == marker => fence = None,
-            _ => {}
-        }
+    for (block, line) in fenced_lines(text) {
+        let code = block.is_some();
         if !code && let Some((label, target)) = definition(line) {
             labels.insert(label.to_lowercase(), !web(target));
             if !web(target) {
@@ -158,6 +149,48 @@ pub(crate) fn strip(text: &str, links: &mut Vec<String>) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Each line of `text`, with the number of the fenced code block it is in,
+/// fences included, or `None` for prose.
+///
+/// A block opens with three or more backticks or tildes, and closes on a line
+/// of only the same character, at least as many of it.
+pub(crate) fn fenced_lines(text: &str) -> Vec<(Option<usize>, &str)> {
+    let mut open: Option<(char, usize)> = None;
+    let mut blocks = 0;
+    text.lines()
+        .map(|line| {
+            let block = match (open, fence(line)) {
+                (None, None) => None,
+                (None, Some((marker, len, _))) => {
+                    open = Some((marker, len));
+                    Some(blocks)
+                }
+                (Some((marker, len)), Some((closing, run, "")))
+                    if closing == marker && run >= len =>
+                {
+                    open = None;
+                    let block = blocks;
+                    blocks += 1;
+                    Some(block)
+                }
+                (Some(_), _) => Some(blocks),
+            };
+            (block, line)
+        })
+        .collect()
+}
+
+/// The marker, its length and the info string of a fence line.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let line = line.trim_start();
+    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = line.trim_start_matches(marker);
+    let len = line.len() - rest.len();
+    // A backtick line whose info string holds a backtick is a code span.
+    let info = rest.trim();
+    (len >= 3 && !(marker == '`' && info.contains('`'))).then_some((marker, len, info))
 }
 
 /// The label `line` defines and its target, when it is a link definition
@@ -354,6 +387,15 @@ mod tests {
             let text = format!("Written as:\n\n{fence}\n[label]: literal\n\n\n[`Item`]\n{fence}");
             assert_eq!(plain(&text), text);
         }
+    }
+
+    #[test]
+    fn a_fence_closes_on_as_many_of_its_own_marker() {
+        let text = "Written as:\n\n````\n```\n[`Item`]\n~~~~~\n````\nA [`Tag`].";
+        assert_eq!(
+            plain(text),
+            "Written as:\n\n````\n```\n[`Item`]\n~~~~~\n````\nA `Tag`."
+        );
     }
 
     #[test]
