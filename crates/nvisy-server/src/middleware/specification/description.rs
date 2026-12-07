@@ -4,22 +4,25 @@
 //! word, so the types the server publishes (its own, elide's, and the
 //! runtime's) would carry rustdoc's links into the `OpenAPI` document.
 
-use std::collections::HashMap;
+use std::ops::Range;
 
+use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 
 /// Strips rustdoc link syntax from every `description` string in `value`,
-/// keeping each link's text and dropping its target:
+/// read as `CommonMark` as rustdoc reads it, keeping each link's text and
+/// dropping its target:
 ///
 /// - a link definition line (`[label]: target`) is removed;
-/// - an inline link (`[text](target)`) or a reference link
-///   (`[text][label]`, `[label][]`) to a definition becomes its `text`;
+/// - an inline link (`[text](target)`) becomes its `text`, and so does a
+///   reference link (`[text][label]`, `[label][]`) to a definition or to a
+///   Rust path;
 /// - a shortcut link (``[`Item`]``, or `[label]` with a definition) becomes
 ///   its text, the code span kept.
 ///
 /// Links to `http://` and `https://` targets are kept, with their
-/// definitions, and so is anything inside a code span or a fenced code block.
-/// Other brackets, like `[0, 1]`, are left as written. A literal value (a
+/// definitions, and so are autolinks and anything in code. Other brackets,
+/// like `[0, 1]`, are left as written. A literal value (a
 /// `const`, `enum`, `default` or example) is data, not documentation, so a
 /// `description` inside one is left as written.
 pub(crate) fn plain_descriptions(value: &mut Value) {
@@ -101,175 +104,166 @@ fn walk(value: &mut Value, keys: Keys) {
 }
 
 /// `text` with its rustdoc link syntax stripped, as [`plain_descriptions`]
-/// does, each link it held pushed onto `links` as written.
+/// does, each link it held pushed onto `links` as written: its definitions
+/// first, then its links.
 pub(crate) fn strip(text: &str, links: &mut Vec<String>) -> String {
-    // Each defined label, and whether its links are stripped: a link to the
-    // web is kept. Each line, and whether it is in a fenced code block, whose
-    // lines are kept as written.
-    let mut labels = HashMap::new();
-    let mut rows: Vec<(bool, &str)> = Vec::new();
-    for (block, line) in fenced_lines(text) {
-        let code = block.is_some();
-        if !code && let Some((label, target)) = definition(line) {
-            labels.insert(label.to_lowercase(), !web(target));
-            if !web(target) {
-                links.push(line.trim().to_owned());
-                continue;
-            }
+    let parser = Parser::new_with_broken_link_callback(text, Options::empty(), Some(rust_link));
+
+    // Each definition's lines, and whether its target is on the web.
+    let mut definitions: Vec<(Range<usize>, bool)> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| (lines(text, &definition.span), web(&definition.dest)))
+        .collect();
+
+    // Each link to strip, with the range of its text; and each top-level
+    // block, outside which is only blank lines and definitions.
+    let mut stripped: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let mut blocks: Vec<Range<usize>> = Vec::new();
+    let mut open: Option<(Range<usize>, Option<Range<usize>>)> = None;
+    let mut depth = 0usize;
+    for (event, range) in parser.into_offset_iter() {
+        if depth == 0 {
+            blocks.push(range.clone());
         }
-        // A run of blank prose lines, as a removed definition leaves, reads as one.
-        let blank = !code && line.trim().is_empty();
-        let after_blank = rows
-            .last()
-            .is_none_or(|(code, last)| !code && last.trim().is_empty());
-        if !(blank && after_blank) {
-            rows.push((code, line));
+        match &event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        match (event, &mut open) {
+            (
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    ..
+                }),
+                None,
+            ) if !matches!(link_type, LinkType::Autolink | LinkType::Email) && !web(&dest_url) => {
+                // The parser's range for a collapsed link stops before its `[]`.
+                let collapsed =
+                    matches!(link_type, LinkType::Collapsed | LinkType::CollapsedUnknown)
+                        && text[range.end..].starts_with("[]");
+                open = Some((range.start..range.end + if collapsed { 2 } else { 0 }, None));
+            }
+            (Event::End(TagEnd::Link), Some(_)) => {
+                let (link, kept) = open.take().expect("a link is open");
+                let kept = kept.unwrap_or(link.start..link.start);
+                stripped.push((link, kept));
+            }
+            (_, Some((_, kept))) => {
+                *kept = Some(kept.as_ref().map_or(range.clone(), |kept| {
+                    kept.start.min(range.start)..kept.end.max(range.end)
+                }));
+            }
+            _ => {}
         }
     }
-    while rows
-        .last()
-        .is_some_and(|(code, last)| !code && last.trim().is_empty())
-    {
-        rows.pop();
+
+    // A definition whose label another already took is missing from the
+    // parser's map, but is still a line outside every block.
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let range = at..at + line.len();
+        at = range.end;
+        let outside = blocks
+            .iter()
+            .all(|block| block.end <= range.start || range.end <= block.start);
+        let known = definitions
+            .iter()
+            .any(|(lines, _)| lines.contains(&range.start));
+        if outside
+            && !known
+            && let Some((_, definition)) = Parser::new(line).reference_definitions().iter().next()
+        {
+            definitions.push((range, web(&definition.dest)));
+        }
     }
+    definitions.retain(|(_, web)| !web);
+    definitions.sort_by_key(|(range, _)| range.start);
+    links.extend(
+        definitions
+            .iter()
+            .map(|(range, _)| text[range.clone()].trim().to_owned()),
+    );
+    links.extend(
+        stripped
+            .iter()
+            .map(|(link, _)| text[link.clone()].to_owned()),
+    );
 
-    // Prose is unlinked a run at a time; code is copied as written.
-    rows.chunk_by(|(a, _), (b, _)| a == b)
-        .map(|run| {
-            let text = run
-                .iter()
-                .map(|(_, line)| *line)
-                .collect::<Vec<_>>()
-                .join("\n");
-            if run[0].0 {
-                text
-            } else {
-                unlink(&text, &labels, links)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+    let mut edits: Vec<(Range<usize>, Option<Range<usize>>)> = definitions
+        .into_iter()
+        .map(|(range, _)| (range, None))
+        .chain(stripped.into_iter().map(|(link, kept)| (link, Some(kept))))
+        .collect();
+    edits.sort_by_key(|(range, _)| range.start);
 
-/// Each line of `text`, with the number of the fenced code block it is in,
-/// fences included, or `None` for prose.
-///
-/// A block opens with three or more backticks or tildes, and closes on a line
-/// of only the same character, at least as many of it.
-pub(crate) fn fenced_lines(text: &str) -> Vec<(Option<usize>, &str)> {
-    let mut open: Option<(char, usize)> = None;
-    let mut blocks = 0;
-    text.lines()
-        .map(|line| {
-            let block = match (open, fence(line)) {
-                (None, None) => None,
-                (None, Some((marker, len, _))) => {
-                    open = Some((marker, len));
-                    Some(blocks)
-                }
-                (Some((marker, len)), Some((closing, run, "")))
-                    if closing == marker && run >= len =>
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (range, kept) in edits {
+        if range.start < at {
+            continue;
+        }
+        out.push_str(&text[at..range.start]);
+        at = range.end;
+        match kept {
+            Some(kept) => out.push_str(&text[kept]),
+            // A definition after a blank line takes the blank lines after it
+            // too, so that the text reads as one blank line where it was.
+            None if out.trim_end().is_empty() || out.ends_with("\n\n") => {
+                while let Some(line) = text[at..].split_inclusive('\n').next()
+                    && line.trim().is_empty()
                 {
-                    open = None;
-                    let block = blocks;
-                    blocks += 1;
-                    Some(block)
+                    at += line.len();
                 }
-                (Some(_), _) => Some(blocks),
-            };
-            (block, line)
-        })
-        .collect()
+            }
+            None => {}
+        }
+    }
+    out.push_str(&text[at..]);
+    out.truncate(out.trim_end().len());
+    out
 }
 
-/// The marker, its length and the info string of a fence line.
-fn fence(line: &str) -> Option<(char, usize, &str)> {
-    let line = line.trim_start();
-    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let rest = line.trim_start_matches(marker);
-    let len = line.len() - rest.len();
-    // A backtick line whose info string holds a backtick is a code span.
-    let info = rest.trim();
-    (len >= 3 && !(marker == '`' && info.contains('`'))).then_some((marker, len, info))
+/// The range of the whole lines of `text` that `span` is on, with the line
+/// ending after them.
+fn lines(text: &str, span: &Range<usize>) -> Range<usize> {
+    let start = text[..span.start].rfind('\n').map_or(0, |at| at + 1);
+    let end = if text[..span.end].ends_with('\n') {
+        span.end
+    } else {
+        text[span.end..]
+            .find('\n')
+            .map_or(text.len(), |at| span.end + at + 1)
+    };
+    start..end
 }
 
-/// The label `line` defines and its target, when it is a link definition
-/// (`[label]: target`).
-fn definition(line: &str) -> Option<(&str, &str)> {
-    let (label, target) = line.trim_start().strip_prefix('[')?.split_once("]:")?;
-    let target = target.trim();
-    let plain = !label.is_empty() && !label.contains(['[', ']']);
-    (plain && !target.is_empty() && !target.contains(char::is_whitespace))
-        .then_some((label, target))
+/// Resolves a link with no definition that rustdoc would resolve to a Rust
+/// item: a bracketed code span (``[`Item`]``), or a reference to a path
+/// (`[text][Disposition::Resolve]`). Other brackets, like `[0, 1]`, are text.
+fn rust_link(link: BrokenLink<'_>) -> Option<(CowStr<'_>, CowStr<'_>)> {
+    let BrokenLink {
+        link_type,
+        reference: label,
+        ..
+    } = link;
+    let item = match link_type {
+        LinkType::Shortcut => {
+            label.len() > 2
+                && label.starts_with('`')
+                && label.ends_with('`')
+                && !label.trim_matches('`').contains('`')
+        }
+        _ => rust_item(&label),
+    };
+    item.then_some((label, CowStr::Borrowed("")))
 }
 
 /// Whether `target` is a web address, a link a reader can follow.
 fn web(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://")
-}
-
-/// `text` with each link replaced by its text, code spans copied as written,
-/// and each link pushed onto `links`. `labels` maps each defined label to
-/// whether its links are stripped.
-fn unlink(text: &str, labels: &HashMap<String, bool>, links: &mut Vec<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['`', '[', '\\']) {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        if rest.starts_with('\\') {
-            let escaped = rest.chars().nth(1).map_or(1, |c| 1 + c.len_utf8());
-            out.push_str(&rest[..escaped]);
-            rest = &rest[escaped..];
-        } else if rest.starts_with('`') {
-            let span = code_span(rest);
-            out.push_str(&rest[..span]);
-            rest = &rest[span..];
-        } else if let Some((inner, after)) = bracketed(rest)
-            && let Some((kept, consumed)) = link(inner, after, labels)
-        {
-            let end = inner.len() + 2 + consumed;
-            links.push(rest[..end].to_owned());
-            out.push_str(&unlink(kept, labels, &mut Vec::new()));
-            rest = &rest[end..];
-        } else {
-            out.push('[');
-            rest = &rest[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The text a link starting `[inner]` keeps, and how much of `after` it
-/// consumes, or `None` when `[inner]` is not a link to strip. A reference
-/// link is one when its label has a definition or names a Rust item, as
-/// rustdoc resolves `[text][Self::digest]` with no definition.
-fn link<'a>(
-    inner: &'a str,
-    after: &str,
-    labels: &HashMap<String, bool>,
-) -> Option<(&'a str, usize)> {
-    if let Some(target) = after.strip_prefix('(') {
-        let end = target.find(')')?;
-        return (!web(&target[..end])).then_some((inner, end + 2));
-    }
-    if after.starts_with('[')
-        && let Some((written, _)) = bracketed(after)
-    {
-        let label = if written.is_empty() { inner } else { written };
-        let linked = labels
-            .get(&label.to_lowercase())
-            .copied()
-            .unwrap_or_else(|| rust_item(label));
-        return linked.then_some((inner, written.len() + 2));
-    }
-    let code = inner.len() > 1
-        && inner.starts_with('`')
-        && inner.ends_with('`')
-        && code_span(inner) == inner.len();
-    let defined = labels.get(&inner.to_lowercase()) == Some(&true);
-    (code || defined).then_some((inner, 0))
 }
 
 /// Whether `label` names a Rust item: a code span, or a path such as
@@ -280,50 +274,6 @@ fn rust_item(label: &str) -> bool {
         && item
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
-}
-
-/// The bytes of the code span `text` starts with: its opening backtick run
-/// through the matching closing run, or the run alone when it is not closed.
-pub(crate) fn code_span(text: &str) -> usize {
-    let run = text.len() - text.trim_start_matches('`').len();
-    let fence = &text[..run];
-    let mut from = run;
-    while let Some(at) = text[from..].find(fence) {
-        let end = from + at + run;
-        if !text[end..].starts_with('`') {
-            return end;
-        }
-        from = end + text[end..].len() - text[end..].trim_start_matches('`').len();
-    }
-    run
-}
-
-/// The text between the `[` `text` starts with and its matching `]`, and what
-/// follows that `]`. Code spans inside are skipped, nested brackets matched.
-fn bracketed(text: &str) -> Option<(&str, &str)> {
-    let mut depth = 0usize;
-    let mut at = 0;
-    while at < text.len() {
-        let rest = &text[at..];
-        match rest.as_bytes()[0] {
-            b'`' => at += code_span(rest),
-            b'\\' => at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
-            b'[' => {
-                depth += 1;
-                at += 1;
-            }
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((&text[1..at], &text[at + 1..]));
-                }
-                at += 1;
-            }
-            b'\n' if rest[1..].starts_with('\n') => return None,
-            _ => at += rest.chars().next().map_or(1, char::len_utf8),
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -396,6 +346,25 @@ mod tests {
             plain(text),
             "Written as:\n\n````\n```\n[`Item`]\n~~~~~\n````\nA `Tag`."
         );
+    }
+
+    #[test]
+    fn a_definition_of_a_label_already_defined_is_dropped() {
+        let text = "Its [`Location`] and [`location`].\n\n[`Location`]: Modality::Location\n[`location`]: Entity::location";
+        assert_eq!(plain(text), "Its `Location` and `location`.");
+    }
+
+    #[test]
+    fn a_web_link_definition_keeps_its_brackets() {
+        let text = "Through [`Edit::Add`].\n\n[`Edit::Add`]: https://docs.rs/elide";
+        assert_eq!(plain(text), text);
+    }
+
+    #[test]
+    fn an_autolink_is_kept() {
+        for text in ["Write to <team@example.com>.", "See <https://example.com>."] {
+            assert_eq!(plain(text), text);
+        }
     }
 
     #[test]

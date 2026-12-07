@@ -7,10 +7,12 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::Range;
 
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde_json::Value;
 
-use super::description::{Keys, code_span, fenced_lines, strip};
+use super::description::{Keys, strip};
 
 /// Reports the Rust left in the descriptions of a JSON document.
 ///
@@ -206,54 +208,41 @@ fn describe(
     for link in &links {
         push(RustSyntax::Link, link);
     }
-    // An example is found whole; what it holds is not reported again.
-    let (blocks, plain) = fenced_blocks(&plain);
-    for block in &blocks {
-        push(RustSyntax::Example, block);
-    }
-    for attribute in attributes(&plain) {
-        push(RustSyntax::Attribute, attribute);
-    }
-    let mut rest = plain.as_str();
-    while let Some(at) = rest.find('`') {
-        prose(&rest[..at], &mut push);
-        rest = &rest[at..];
-        let span = code_span(rest);
-        let run = rest.len() - rest.trim_start_matches('`').len();
-        if span == run {
-            rest = &rest[run..];
+
+    // A run of prose, read once it ends. An example is found whole; what it
+    // holds is not reported again.
+    let mut run: Option<Range<usize>> = None;
+    let mut example = false;
+    for (event, range) in Parser::new(&plain).into_offset_iter() {
+        if matches!(event, Event::Text(_) | Event::SoftBreak | Event::HardBreak) {
+            if !example {
+                run = Some(run.map_or(range.clone(), |run| run.start..range.end));
+            }
             continue;
         }
-        let code = &rest[..span];
-        if run >= 3 {
-            push(RustSyntax::Example, code);
-        } else if let Some(kind) = classify(code[run..span - run].trim(), names) {
-            push(kind, code);
+        if let Some(run) = run.take() {
+            prose(&plain[run], &mut push);
         }
-        rest = &rest[span..];
-    }
-    prose(rest, &mut push);
-}
-
-/// The fenced code blocks in `text`, each with its fences, and the text
-/// around them.
-fn fenced_blocks(text: &str) -> (Vec<String>, String) {
-    let lines = fenced_lines(text);
-    let mut blocks = Vec::new();
-    let mut rest = Vec::new();
-    for run in lines.chunk_by(|(a, _), (b, _)| a == b) {
-        let text = run
-            .iter()
-            .map(|(_, line)| *line)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if run[0].0.is_some() {
-            blocks.push(text.trim_end().to_owned());
-        } else {
-            rest.push(text);
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => {
+                push(RustSyntax::Example, plain[range].trim_end());
+                example = true;
+            }
+            Event::End(TagEnd::CodeBlock) => example = false,
+            Event::Code(code) => {
+                for attribute in attributes(&code) {
+                    push(RustSyntax::Attribute, attribute);
+                }
+                if let Some(kind) = classify(code.trim(), names) {
+                    push(kind, &plain[range]);
+                }
+            }
+            _ => {}
         }
     }
-    (blocks, rest.join("\n"))
+    if let Some(run) = run {
+        prose(&plain[run], &mut push);
+    }
 }
 
 /// Every attribute (`#[...]`) in `text`, through its closing bracket.
@@ -276,8 +265,8 @@ fn attributes(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The Rust paths, `Self`s, and Rust terms in `text`, prose outside any code
-/// span.
+/// The attributes, Rust paths, `Self`s, and Rust terms in `text`, prose
+/// outside any code span.
 fn prose(text: &str, push: &mut impl FnMut(RustSyntax, &str)) {
     const TERMS: [&str; 5] = [
         "serde",
@@ -286,6 +275,9 @@ fn prose(text: &str, push: &mut impl FnMut(RustSyntax, &str)) {
         "deserializer",
         "newtype",
     ];
+    for attribute in attributes(text) {
+        push(RustSyntax::Attribute, attribute);
+    }
     for word in text.split_whitespace() {
         let word = word.trim_matches(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));
         let word = word.trim_end_matches(':');
