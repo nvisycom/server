@@ -62,7 +62,6 @@ checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -5690,12 +5689,12 @@ dependencies = [
 
 [[package]]
 name = "jiff-diesel"
-version = "0.1.4"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "450f5c44b6bc83e0e0fce91b22bd4ead6e371951e4e6e07c934d1c5d97f6661a"
+checksum = "3b4cc52e771f0889a15a3d886eb131afa1aed9e94d43af2347900bfd25d75ab8"
 dependencies = [
  "diesel",
- "jiff 0.2.46",
+ "jiff 1.1.0",
 ]
 
 [[package]]
@@ -7448,7 +7447,7 @@ dependencies = [
  "clap",
  "futures",
  "http",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "oauth2",
  "reqwest 0.13.5",
  "reqwest-middleware",
@@ -7471,7 +7470,7 @@ dependencies = [
  "bytes",
  "clap",
  "futures",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "nvisy-core",
  "oauth2",
  "percent-encoding",
@@ -7534,7 +7533,7 @@ dependencies = [
  "diesel_migrations",
  "futures",
  "ipnet",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "jiff-diesel",
  "nvisy-core",
  "nvisy-postgres",
@@ -7605,7 +7604,7 @@ dependencies = [
  "image",
  "indexmap 2.14.2",
  "ipnet",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "jsonwebtoken",
  "mime_guess",
  "nvisy-assistant",
@@ -7649,7 +7648,7 @@ dependencies = [
  "clap",
  "hex",
  "hmac 0.13.0",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "nvisy-core",
  "reqwest 0.13.5",
  "reqwest-middleware",
@@ -11006,7 +11005,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
