@@ -1,8 +1,9 @@
 <div align="center">
 
-<img src=".github/assets/logo.png" alt="Nvisy Server" width="104" height="104" />
-
-# Nvisy Server
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-text-dark.png" />
+  <img src=".github/assets/logo-text.png" alt="Nvisy Server" width="576" height="76" />
+</picture>
 
 **Detect and redact sensitive data across documents, images, and audio.**
 
