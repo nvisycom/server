@@ -37,16 +37,9 @@ pub struct EngineConfig {
     /// certificate's PDF, in its footer, and in its metadata.
     #[cfg_attr(
         feature = "cli",
-        arg(long, env = "CERTIFICATE_ISSUER", default_value = DEFAULT_CERTIFICATE_ISSUER)
+        arg(long, env = "CERTIFICATE_ISSUER", value_parser = nvisy_core::parse_non_empty, default_value = DEFAULT_CERTIFICATE_ISSUER)
     )]
     pub certificate_issuer: String,
-
-    /// Where a reader of a certificate's PDF checks it, drawn as a QR code:
-    /// `{reference}` is replaced with the certificate's reference, as in
-    /// `https://app.nvisy.com/verify/{reference}`. Absent means the PDF has no
-    /// link.
-    #[cfg_attr(feature = "cli", arg(long, env = "CERTIFICATE_VERIFY_URL"))]
-    pub certificate_verify_url: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -54,7 +47,6 @@ impl Default for EngineConfig {
         Self {
             config_path: None,
             certificate_issuer: DEFAULT_CERTIFICATE_ISSUER.to_owned(),
-            certificate_verify_url: None,
         }
     }
 }

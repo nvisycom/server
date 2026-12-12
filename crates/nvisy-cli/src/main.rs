@@ -48,7 +48,7 @@ async fn run() -> anyhow::Result<()> {
     let state = Box::pin(cli.service_state()).await?;
 
     // Build router
-    let router = create_router(state.clone(), &cli.middleware);
+    let router = create_router(&state, &cli.middleware);
 
     // Spawn every background worker under the app-wide shutdown token.
     let workers = state.spawn_workers();
@@ -65,11 +65,8 @@ async fn run() -> anyhow::Result<()> {
 }
 
 /// Creates the router with all middleware layers applied.
-fn create_router(state: ServiceState, middleware: &MiddlewareArgs) -> Router {
-    // The upload limits are stored on the state; capture them before `with_state`
-    // consumes it, since the middleware runs after the state is erased.
-    let upload = state.upload.clone();
+fn create_router(state: &ServiceState, middleware: &MiddlewareArgs) -> Router {
     routes(CustomRoutes::new(), state.clone())
-        .with_state(state)
-        .with_middleware(middleware, &upload)
+        .with_state(state.clone())
+        .with_middleware(middleware, state)
 }

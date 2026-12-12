@@ -174,6 +174,9 @@ services:
     restart: unless-stopped
     ports:
       - "${SERVER_PORT:-8080}:8080"
+    # Every server setting can be set in docker/.env. A setting with a default
+    # reads `${VAR:-default}`; an optional one is a bare key, so an unset one is
+    # left out rather than passed as an empty value (which the server refuses).
     environment:
       HOST: 0.0.0.0
       PORT: 8080
@@ -192,13 +195,63 @@ services:
       AUTH_PRIVATE_PEM_FILEPATH: ${AUTH_PRIVATE_PEM_FILEPATH:-/etc/nvisy/private.pem}
       ENCRYPTION_KEY_FILEPATH: ${ENCRYPTION_KEY_FILEPATH:-/etc/nvisy/encryption.key}
       ENGINE_CONFIG_FILEPATH: ${ENGINE_CONFIG_FILEPATH:-/etc/nvisy/engine.toml}
-      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      CORS_ORIGINS:
       CORS_MAX_AGE: ${CORS_MAX_AGE:-1h}
+      CONSOLE_URL:
+      API_URL:
       HEALTH_CACHE_DURATION: ${HEALTH_CACHE_DURATION:-30s}
       CLIENT_IP_SOURCE: ${CLIENT_IP_SOURCE:-ConnectInfo}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
-      SIGNED_IN_COOKIE_DOMAIN: ${SIGNED_IN_COOKIE_DOMAIN:-}
+      SIGNED_IN_COOKIE_DOMAIN:
       SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
+      # Sign-in with Google and Microsoft
+      GOOGLE_CLIENT_ID:
+      GOOGLE_CLIENT_SECRET:
+      GOOGLE_ISSUER:
+      MICROSOFT_CLIENT_ID:
+      MICROSOFT_CLIENT_SECRET:
+      MICROSOFT_ISSUER:
+      OIDC_ALLOWED_REDIRECT_ORIGINS:
+      DESKTOP_ALLOWED_REDIRECT_SCHEMES:
+      # Cloud file connectors
+      FILE_SERVICE_POST_AUTH_REDIRECT_PATH:
+      GOOGLE_DRIVE_CLIENT_ID:
+      GOOGLE_DRIVE_CLIENT_SECRET:
+      DROPBOX_CLIENT_ID:
+      DROPBOX_CLIENT_SECRET:
+      ONEDRIVE_CLIENT_ID:
+      ONEDRIVE_CLIENT_SECRET:
+      BOX_CLIENT_ID:
+      BOX_CLIENT_SECRET:
+      # Connections
+      CONNECTION_ENDPOINT_POLICY:
+      CONNECTION_SYNC_IMPORT_CONCURRENCY:
+      CONNECTION_SYNC_EXPORT_CONCURRENCY:
+      # Certificates and workspace purge
+      CERTIFICATE_ISSUER:
+      WORKSPACE_PURGE_GRACE:
+      # Requests and CORS
+      MAX_BODY_BYTES:
+      MAX_FILE_BODY_BYTES:
+      CORS_ALLOW_CREDENTIALS:
+      OPENAPI_JSON_PATH:
+      OPENAPI_SCALAR_PATH:
+      TLS_CERT_PATH:
+      TLS_KEY_PATH:
+      # Outbound HTTP (webhooks)
+      HTTP_TIMEOUT:
+      HTTP_USER_AGENT:
+      HTTP_MAX_RETRIES:
+      HTTP_MIN_RETRY_INTERVAL:
+      HTTP_MAX_RETRY_INTERVAL:
+      # Postgres and NATS tuning
+      POSTGRES_MAX_CONNECTIONS:
+      POSTGRES_CONNECTION_TIMEOUT:
+      POSTGRES_IDLE_TIMEOUT:
+      NATS_CLIENT_NAME:
+      NATS_CONNECT_TIMEOUT:
+      NATS_REQUEST_TIMEOUT:
+      NATS_MAX_RECONNECTS:
       RUST_LOG: ${RUST_LOG:-info}
       RUST_BACKTRACE: ${RUST_BACKTRACE:-0}
     # The auth key pair, the encryption key, and engine.toml. The image runs as

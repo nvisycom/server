@@ -23,7 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 schema = ["dep:schemars", "nvisy-core/schema"]
 # CLI support: derives clap::Args on config structs so the binary can parse them.
-cli = ["dep:clap"]
+cli = ["dep:clap", "nvisy-core/cli"]
 
 [dependencies]
 # Internal crates

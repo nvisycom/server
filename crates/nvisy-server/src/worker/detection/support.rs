@@ -7,6 +7,7 @@ use nvisy_postgres::query::{WorkspaceDetectionRepository, WorkspacePolicyReposit
 use nvisy_postgres::types::{DetectionMetadata, DetectionStatus, Json};
 use uuid::Uuid;
 
+use crate::domain::json::policy_to_run;
 use crate::extract::SecurityContext;
 use crate::response::{ErrorKind, Result};
 use crate::service::event::EventEmitter;
@@ -148,16 +149,6 @@ pub(crate) struct ResolvedPolicy {
     pub definition: Policy,
 }
 
-/// Deserializes a stored policy definition (plaintext JSONB) into an engine
-/// [`Policy`], failing the run if the stored body is malformed.
-fn parse_definition(version_id: Uuid, definition: serde_json::Value) -> Result<Policy> {
-    serde_json::from_value(definition).map_err(|err| {
-        ErrorKind::InternalServerError
-            .with_message("Stored policy definition is malformed")
-            .with_context(format!("policy_version_id: {version_id}: {err}"))
-    })
-}
-
 /// Resolves an explicit list of policy ids to their current versions, for a
 /// detection that names the policies it runs against.
 ///
@@ -172,25 +163,18 @@ pub(crate) async fn resolve_policies_by_ids(
 ) -> Result<Vec<ResolvedPolicy>> {
     let mut policies = Vec::with_capacity(policy_ids.len());
     for policy_id in policy_ids {
-        let policy = conn
-            .find_policy_in_workspace_with_creator(workspace_id, *policy_id)
-            .await?
-            .ok_or_else(|| {
-                ErrorKind::InternalServerError
-                    .with_message("Referenced policy is no longer available")
-                    .with_context(format!("policy_id: {policy_id}"))
-            })?;
         let found = conn
-            .find_policy_with_version(workspace_id, policy.item.id)
+            .find_policy_with_version(workspace_id, *policy_id)
             .await?
             .ok_or_else(|| {
                 ErrorKind::InternalServerError
                     .with_message("Referenced policy is no longer available")
                     .with_context(format!("policy_id: {policy_id}"))
             })?;
-        let definition = parse_definition(found.version.id, found.version.definition)?;
+        let version_id = found.version.id;
+        let definition = policy_to_run(found.version, found.policy.display_name)?;
         policies.push(ResolvedPolicy {
-            version_id: found.version.id,
+            version_id,
             definition,
         });
     }

@@ -6,7 +6,7 @@
 #![cfg(feature = "test_util")]
 
 use nvisy_server::extract::validators::NON_BLANK_PATTERN;
-use nvisy_server::test_util::TestApp;
+use nvisy_server::test_util::{RustSyntax, TestApp, rust_in_descriptions};
 use serde_json::Value;
 
 /// Every operation's security requirement names a scheme the document declares,
@@ -207,5 +207,24 @@ async fn review_approvals_are_bound_to_a_redaction() {
             .get("/workspaces/{workspaceId}/reviews/{reviewId}/detections/{detectionId}")
             .is_none(),
         "the re-pointing route is gone"
+    );
+}
+
+/// No description carries rustdoc link syntax: the server strips it from every
+/// description it publishes, its own and elide's alike.
+#[tokio::test]
+async fn descriptions_carry_no_rustdoc_links() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+
+    let links: Vec<String> = rust_in_descriptions(&spec)
+        .into_iter()
+        .filter(|finding| finding.kind == RustSyntax::Link)
+        .map(|finding| finding.to_string())
+        .collect();
+    assert!(
+        links.is_empty(),
+        "rustdoc links left:\n{}",
+        links.join("\n")
     );
 }

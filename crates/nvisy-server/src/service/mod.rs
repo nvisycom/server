@@ -1,8 +1,10 @@
 //! Application state and dependency injection.
 
+mod api;
 mod auth;
 mod avatar;
 mod blob;
+mod console;
 mod crypto;
 mod di;
 mod emitter;
@@ -29,6 +31,7 @@ use crate::Result;
 use crate::args::ServiceArgs;
 use crate::middleware::UploadConfig;
 use crate::response::CookieConfig;
+pub use crate::service::api::ApiConfig;
 pub use crate::service::auth::{
     AccountProvisioner, AuthIssuer, AuthKeys, AuthKeysConfig, CallbackOutcome, ConsumedFlow,
     OidcAuthorization, OidcConfig, OidcConfigured, OidcError, OidcIdentity, OidcPurpose,
@@ -40,6 +43,7 @@ pub use crate::service::avatar::{
 };
 pub(crate) use crate::service::blob::delete_object;
 pub use crate::service::blob::{ArtifactReader, ArtifactWriter, StagedBlob};
+pub use crate::service::console::ConsoleConfig;
 pub use crate::service::crypto::{CryptoConfig, CryptoService};
 pub(crate) use crate::service::crypto::{CryptoError, HashingReader, LimitedReader, Measurements};
 pub use crate::service::emitter::{NotificationEmitter, UnreadCountEvent, WebhookEmitter};
@@ -150,6 +154,9 @@ pub struct ServiceState {
     // provisioner, and reported by the auth capabilities.
     pub signup: SignupConfig,
 
+    // Where the web console lives, reported by the auth capabilities.
+    pub console: ConsoleConfig,
+
     // Workspace-purge policy (the soft-delete grace window), consumed by the
     // purge worker at spawn. Not an extractor, so it is skipped.
     #[from_ref(skip)]
@@ -203,8 +210,8 @@ impl ServiceState {
         ensure_streams(&infra.nats).await?;
         ensure_kv_buckets(&infra.nats).await?;
 
-        let engine = EngineService::from_config(args.engine).await?;
-        let oidc = OidcConfigured::from_config(&args.oidc)?;
+        let engine = EngineService::from_config(args.engine, args.console.clone()).await?;
+        let oidc = OidcConfigured::from_config(&args.oidc, &args.console, &args.api)?;
 
         // Session cookies without `Secure` are only safe over plain HTTP on a
         // trusted network (local development or trusted-network self-hosting); a
@@ -230,7 +237,8 @@ impl ServiceState {
         // service from the same `Infra` their `FromRef` impls use. The cloud
         // file service (HTTP client + OAuth apps) is built by the crate; the
         // post-auth redirect is a host-side concern kept alongside it.
-        let (file_service, file_service_redirect) = args.file_service.build()?;
+        let (file_service, file_service_redirect) =
+            args.file_service.build(&args.console, &args.api)?;
         let endpoint_policy = args.integration.endpoint_policy;
         let connection_sync = ConnectionSyncService::new(
             infra.clone(),
@@ -276,6 +284,7 @@ impl ServiceState {
             upload: args.upload,
             cookie: args.cookie,
             signup: args.signup,
+            console: args.console,
             purge_config: args.purge,
         };
 

@@ -22,7 +22,7 @@ mod account_identities;
 mod account_notifications;
 mod config;
 pub(crate) mod detection_decisions;
-mod json;
+pub(crate) mod json;
 mod workspace_activities;
 mod workspace_analytics;
 mod workspace_connection_syncs;

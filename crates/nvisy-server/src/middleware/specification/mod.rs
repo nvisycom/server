@@ -35,6 +35,15 @@ use serde_json::Value;
 
 use crate::extract::{BEARER_AUTH, SESSION_COOKIE_NAME};
 
+#[cfg(any(test, feature = "test_util"))]
+pub(crate) mod check;
+mod description;
+
+use self::description::plain_descriptions;
+
+/// Tracing target for `OpenAPI` document assembly.
+const TRACING_TARGET: &str = "nvisy_server::middleware::specification";
+
 /// `OpenAPI` configuration for aide integration.
 ///
 /// Configures the paths where the `OpenAPI` JSON specification and
@@ -103,7 +112,7 @@ pub trait RouterOpenApiExt<S> {
     /// The built-in document metadata — the server's info block and the tags for
     /// every built-in route group — is applied first, then `transform` runs, so a
     /// caller can override the title/contact/license and add its own tags while
-    /// keeping the built-ins. Null-variant collapsing and the served routes are
+    /// keeping the built-ins. Schema normalization and the served routes are
     /// identical to [`with_open_api`](Self::with_open_api).
     ///
     /// A wrapping binary that contributes its own routes uses this to brand the
@@ -150,13 +159,20 @@ where
         // Built-in metadata (info + route tags) first, then the caller's
         // transform, so a downstream can override info and append its own tags.
         let router = router.finish_api_with(&mut api, |api| transform(api_docs(api)));
-        collapse_null_types(&mut api);
+        normalize_schemas(&mut api);
         router.layer(Extension(api))
     }
 }
 
-/// Removes the `null` variant that schemars adds to optional-field schemas
-/// across every component schema.
+/// Normalizes the document for API clients: strips rustdoc link syntax from
+/// every description, and removes the `null` variant schemars adds to
+/// optional fields in the component schemas.
+///
+/// A derived `JsonSchema` takes each doc comment as its `description` word for
+/// word, and aide copies a schema's description onto the responses that
+/// return it, so the published types (the server's own, elide's, and the
+/// runtime's) would carry rustdoc's ``[`Item`]`` and `[text](path)` links
+/// throughout; each link keeps its text and drops its target.
 ///
 /// schemars encodes `Option<T>` in one of two ways: for primitives as the union
 /// `type: [T, null]`, and for referenced types (enums, structs) as
@@ -172,15 +188,29 @@ where
 /// automatically by [`with_open_api`](RouterOpenApiExt::with_open_api); it is
 /// public so a binary that assembles and serves its own [`OpenApi`] document by
 /// hand can apply the same normalization rather than reimplement it.
-pub fn collapse_null_types(api: &mut OpenApi) {
-    let Some(components) = api.components.as_mut() else {
-        return;
-    };
-
-    for schema in components.schemas.values_mut() {
-        if let Some(object) = schema.json_schema.as_object_mut() {
-            collapse_in_object(object);
+pub fn normalize_schemas(api: &mut OpenApi) {
+    if let Some(components) = api.components.as_mut() {
+        for schema in components.schemas.values_mut() {
+            if let Some(object) = schema.json_schema.as_object_mut() {
+                collapse_in_object(object);
+            }
         }
+    }
+
+    // The descriptions sit in typed fields across paths, responses, and
+    // schemas alike; one walk over the serialized document reaches them all.
+    // It is read back from text, as `OpenApi` borrows its version string.
+    let stripped = serde_json::to_value(&*api).and_then(|mut document| {
+        plain_descriptions(&mut document);
+        serde_json::from_str(&document.to_string())
+    });
+    match stripped {
+        Ok(stripped) => *api = stripped,
+        Err(err) => tracing::warn!(
+            target: TRACING_TARGET,
+            error = %err,
+            "Could not strip rustdoc links from the OpenAPI descriptions",
+        ),
     }
 }
 
@@ -396,7 +426,7 @@ mod tests {
     use aide::openapi::{Components, OpenApi, SchemaObject};
     use serde_json::json;
 
-    use super::collapse_null_types;
+    use super::normalize_schemas;
 
     #[test]
     fn collapses_null_unions_across_nested_schemas() {
@@ -434,7 +464,7 @@ mod tests {
         );
         api.components = Some(components);
 
-        collapse_null_types(&mut api);
+        normalize_schemas(&mut api);
 
         let schema = api.components.as_ref().unwrap().schemas["Sample"]
             .json_schema
@@ -501,7 +531,7 @@ mod tests {
         );
         api.components = Some(components);
 
-        collapse_null_types(&mut api);
+        normalize_schemas(&mut api);
 
         let schema = api.components.as_ref().unwrap().schemas["Sample"]
             .json_schema
@@ -528,7 +558,7 @@ mod tests {
         );
     }
 
-    /// Guards the invariant [`collapse_null_types`] relies on: because the spec
+    /// Guards the invariant [`normalize_schemas`] relies on: because the spec
     /// strips `null` from every optional field's type, a response field that
     /// serialized `null` would make the schema lie. Every `Option<T>` field in
     /// a response type must therefore either omit itself when `None`

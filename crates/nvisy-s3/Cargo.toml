@@ -22,7 +22,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 # Exposes the config type's `clap::Args` derive for the CLI binary.
-cli = ["dep:clap"]
+cli = ["dep:clap", "nvisy-core/cli"]
 
 # Test support: an ephemeral RustFS container + a store with its bucket created,
 # for this crate's tests and downstream crates that need a real S3.

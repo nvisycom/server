@@ -55,7 +55,7 @@ mod counting_body;
 mod observability;
 mod recovery;
 mod security;
-mod specification;
+pub(crate) mod specification;
 
 pub use args::{MiddlewareArgs, RouterMiddlewareExt};
 pub use auth::{csrf_protect, require_authentication, slide_session};
@@ -66,4 +66,4 @@ pub use security::{
     CorsConfig, FrameOptions, ReferrerPolicy, RouterSecurityExt, SecurityHeadersConfig,
     UploadConfig,
 };
-pub use specification::{OpenApiConfig, RouterOpenApiExt, collapse_null_types};
+pub use specification::{OpenApiConfig, RouterOpenApiExt, normalize_schemas};

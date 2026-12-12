@@ -3,9 +3,9 @@
 //! Runs on every server instance and coordinates via NATS so scheduled syncs
 //! fire exactly once across the fleet:
 //!
-//! - **Scheduler tick**: on an interval, one instance wins a KV compare-and-set
-//!   lock (leader election for that tick) and enqueues due connections as jobs
-//!   onto the [`ConnectionSyncStream`] work queue.
+//! - **Scheduler tick**: once per wall-clock minute, one instance wins a KV
+//!   compare-and-set lock (leader election for that minute) and enqueues due
+//!   connections as jobs onto the [`ConnectionSyncStream`] work queue.
 //! - **Consumer**: a durable pull consumer drains the work queue; `JetStream`
 //!   delivers each job to a single instance, which runs the sync in its
 //!   scheduled direction (import or redacted export) and records a `Scheduled`
@@ -28,6 +28,7 @@ use nvisy_postgres::query::{
 };
 use nvisy_postgres::types::{SyncStatus, SyncTriggerType};
 use serde::{Deserialize, Serialize};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -37,13 +38,17 @@ use crate::service::{
     ConnectionConfig, ConnectionSyncService, CryptoService, Infra, StandardCronSchedule,
     TransferKind, TransferRequest, event,
 };
-use crate::worker::{Worker, every};
+use crate::worker::Worker;
 
 /// Tracing target for the connection sync worker.
 const TRACING_TARGET: &str = "nvisy_server::worker::integration";
 
-/// How often the scheduler tick runs.
+/// The scheduler's period: it ticks once per wall-clock period of this length.
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
+
+/// How long after its period starts a tick runs, so a cron occurrence at the
+/// period's start is already due when the tick reads the clock.
+const TICK_SETTLE: Duration = Duration::from_secs(1);
 
 /// Runs older than this that are still `Running` at startup are reaped.
 const STALE_RUN_AGE_HOURS: i64 = 6;
@@ -104,11 +109,7 @@ impl Worker for ConnectionSyncWorker {
             tracing::error!(target: TRACING_TARGET, error = %err, "Failed to reap stale runs");
         }
 
-        let scheduler = every(TICK_INTERVAL, &cancel, None, async || {
-            if let Err(err) = self.schedule_due().await {
-                tracing::error!(target: TRACING_TARGET, error = %err, "Scheduler tick failed");
-            }
-        });
+        let scheduler = self.schedule(&cancel);
         let worker = self.clone();
         // One sync at a time: a run holds a provider session and streams files.
         // At-least-once: a job settles after its run; both directions are
@@ -147,16 +148,43 @@ impl ConnectionSyncWorker {
         Ok(())
     }
 
-    /// If this instance wins the leader election for the current period,
-    /// enqueue every due connection.
-    async fn schedule_due(&self) -> Result<()> {
+    /// Ticks once per wall-clock period, just after it starts, until cancelled.
+    ///
+    /// Each tick is named by the period it was scheduled for, not by the clock
+    /// when it runs, so a tick that wakes a little early or late still claims
+    /// its own period, and every period gets exactly one tick from each
+    /// instance.
+    async fn schedule(&self, cancel: &CancellationToken) {
+        let mut last = None;
+        loop {
+            let now = Timestamp::now();
+            let period = next_period(now.as_second(), last);
+            let wait = period_start(period)
+                .saturating_add(TICK_SETTLE.as_secs().cast_signed())
+                .saturating_sub(now.as_second());
+            let wait = Duration::from_secs(u64::try_from(wait).unwrap_or(0));
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                () = sleep(wait) => {}
+            }
+            let period = tick_period(period, Timestamp::now().as_second());
+            last = Some(period);
+            if let Err(err) = self.schedule_due(period).await {
+                tracing::error!(target: TRACING_TARGET, error = %err, "Scheduler tick failed");
+            }
+        }
+    }
+
+    /// If this instance wins the leader election for `period`, enqueue every
+    /// due connection.
+    async fn schedule_due(&self, period: i64) -> Result<()> {
         let now = Timestamp::now();
 
         // Leader election for this wall-clock period: the lock key is the period
-        // itself, so exactly one instance wins per period regardless of each
-        // instance's tick phase. The bucket TTL reclaims old period keys. Segments
-        // are joined with `.`, which NATS KV keys allow (`[-/_=.a-zA-Z0-9]`).
-        let period = now.as_second() / i64::try_from(TICK_INTERVAL.as_secs()).unwrap_or(i64::MAX);
+        // itself, so exactly one instance wins per period. The bucket TTL
+        // reclaims old period keys. Segments are joined with `.`, which NATS KV
+        // keys allow (`[-/_=.a-zA-Z0-9]`).
         let lock_key: TokenKey = format!("{SCHEDULER_LOCK_KEY}.{period}").parse()?;
         let locks = self.infra.nats.kv_store::<SchedulerLocksBucket>().await?;
         let acquired = locks.create(&lock_key, &1).await?;
@@ -420,4 +448,68 @@ fn retry(delivery: Delivery) -> Settle {
     }
     let attempt = u32::try_from(delivery.attempt).unwrap_or(u32::MAX);
     Settle::RetryAfter(RETRY_BACKOFF.saturating_mul(attempt))
+}
+
+/// The scheduler's period length, in seconds.
+fn period_seconds() -> i64 {
+    TICK_INTERVAL.as_secs().cast_signed()
+}
+
+/// The first second of `period`.
+fn period_start(period: i64) -> i64 {
+    period.saturating_mul(period_seconds())
+}
+
+/// The period `now` (Unix seconds) falls in.
+fn current_period(now: i64) -> i64 {
+    now.div_euclid(period_seconds())
+}
+
+/// The period a tick for `period` runs for, woken at `now` (Unix seconds): a
+/// tick that wakes late (a paused process) runs for the period it woke in,
+/// whose lock is live, never for a stale one whose lock may have expired.
+fn tick_period(period: i64, now: i64) -> i64 {
+    period.max(current_period(now))
+}
+
+/// The period the scheduler ticks for next, at `now` (Unix seconds), after
+/// ticking for `last`: the one after the current, and never one already ticked.
+fn next_period(now: i64, last: Option<i64>) -> i64 {
+    let next = current_period(now) + 1;
+    last.map_or(next, |last| next.max(last + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_period, period_start, tick_period};
+
+    /// 09:57:00 UTC on 2026-12-05, the start of a period.
+    const MINUTE: i64 = 1_796_464_620;
+
+    #[test]
+    fn a_late_tick_runs_for_the_period_it_woke_in() {
+        let period = MINUTE / 60;
+        // On time, a tick runs for its own period.
+        assert_eq!(tick_period(period, MINUTE + 1), period);
+        assert_eq!(tick_period(period, MINUTE + 59), period);
+        // Woken five minutes late, it runs for the current one.
+        assert_eq!(tick_period(period, MINUTE + 5 * 60 + 1), period + 5);
+    }
+
+    #[test]
+    fn the_first_tick_is_for_the_next_period() {
+        let period = MINUTE / 60;
+        assert_eq!(period_start(period), MINUTE);
+        assert_eq!(next_period(MINUTE, None), period + 1);
+        assert_eq!(next_period(MINUTE + 59, None), period + 1);
+    }
+
+    #[test]
+    fn a_tick_that_wakes_early_does_not_repeat_its_period() {
+        let period = MINUTE / 60;
+        // Ticked for `period`, but the clock still reads the second before it.
+        assert_eq!(next_period(MINUTE - 1, Some(period)), period + 1);
+        // Ticked for `period`, and woke on time inside it.
+        assert_eq!(next_period(MINUTE + 1, Some(period)), period + 1);
+    }
 }

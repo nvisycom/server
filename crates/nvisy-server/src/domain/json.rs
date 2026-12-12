@@ -2,6 +2,7 @@
 //! `JSONB` (policy definitions, edit sets, outbox jobs).
 
 use elide_runtime::governance::policy::Policy;
+use nvisy_postgres::model::WorkspacePolicyVersion;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -26,5 +27,28 @@ pub(super) fn parse_policy_definition(
         ErrorKind::InternalServerError
             .with_message("Stored policy definition is malformed")
             .with_context(format!("policy_version_id: {version_id}: {err}"))
+    })
+}
+
+/// The policy `version` as the engine runs it: identified by its workspace
+/// policy's id and named `display_name`, the policy's name in the workspace.
+///
+/// A stored definition carries an id and a name of its own, but the workspace
+/// policy is what a reader knows, and a policy can be renamed or promoted
+/// without a new version. So each run names the policy as it stands then, and
+/// a certificate's policy id is one its workspace can look up.
+///
+/// # Errors
+///
+/// `InternalServerError` if the stored definition is malformed.
+pub(crate) fn policy_to_run(
+    version: WorkspacePolicyVersion,
+    display_name: String,
+) -> Result<Policy> {
+    let definition = parse_policy_definition(version.id, version.definition)?;
+    Ok(Policy {
+        id: version.policy_id,
+        name: display_name.into(),
+        ..definition
     })
 }

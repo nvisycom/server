@@ -18,7 +18,9 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::constants::{DEFAULT_MAX_BODY_SIZE, DEFAULT_MAX_FILE_BODY_SIZE};
+use crate::args::TRACING_TARGET_CONFIG;
 use crate::extract::CSRF_HEADER_NAME;
+use crate::service::ConsoleConfig;
 
 /// Extension trait for `axum::`[`Router`] to apply security middleware.
 ///
@@ -28,11 +30,13 @@ pub trait RouterSecurityExt<S> {
     /// Layers security middlewares with the provided configurations.
     ///
     /// This middleware stack applies CORS rules, security headers including
-    /// HSTS and CSP, response compression, and request body size limits.
+    /// HSTS and CSP, response compression, and request body size limits. CORS
+    /// allows the console's origin alongside the configured ones.
     #[must_use]
     fn with_security(
         self,
         cors: &CorsConfig,
+        console: &ConsoleConfig,
         upload: &UploadConfig,
         headers: &SecurityHeadersConfig,
         client_ip_source: &ClientIpSource,
@@ -54,12 +58,20 @@ where
     fn with_security(
         self,
         cors: &CorsConfig,
+        console: &ConsoleConfig,
         upload: &UploadConfig,
         headers: &SecurityHeadersConfig,
         client_ip_source: &ClientIpSource,
     ) -> Self {
+        let origins = cors.to_header_values(console);
+        tracing::info!(
+            target: TRACING_TARGET_CONFIG,
+            ?origins,
+            credentials = cors.allow_credentials,
+            "CORS configuration"
+        );
         let cors_layer = CorsLayer::new()
-            .allow_origin(cors.to_header_values())
+            .allow_origin(origins)
             .allow_methods([
                 Method::GET,
                 Method::POST,
@@ -122,6 +134,7 @@ where
     fn with_default_security(self) -> Self {
         self.with_security(
             &CorsConfig::default(),
+            &ConsoleConfig::default(),
             &UploadConfig::default(),
             &SecurityHeadersConfig::default(),
             &ClientIpSource::ConnectInfo,
@@ -137,12 +150,14 @@ where
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 #[must_use = "config does nothing unless you use it"]
 pub struct CorsConfig {
-    /// List of allowed CORS origins (comma-separated).
+    /// Additional allowed CORS origins (comma-separated), beyond the console's
+    /// own origin (always allowed), each canonicalized to `scheme://host[:port]`.
     ///
-    /// If empty, defaults to localhost origins for development.
+    /// With neither these nor a console URL, localhost origins are allowed for
+    /// development.
     #[cfg_attr(
         feature = "cli",
-        arg(long, env = "CORS_ORIGINS", value_delimiter = ',')
+        arg(long, env = "CORS_ORIGINS", value_delimiter = ',', value_parser = nvisy_core::parse_origin)
     )]
     pub allowed_origins: Vec<String>,
 
@@ -172,16 +187,26 @@ impl Default for CorsConfig {
 }
 
 impl CorsConfig {
-    /// Converts configured origins to `HeaderValue` list, falling back to localhost for development.
+    /// The allowed origins as header values: the configured ones plus the
+    /// console's, or the localhost development origins when there are none.
     ///
     /// # Panics
     ///
-    /// Never in practice: the panic path is the parse of the hardcoded localhost
-    /// fallback origins, which are always valid header values. Configured origins
-    /// that fail to parse are skipped, not panicked on.
+    /// Never in practice: the hardcoded localhost fallback origins are always
+    /// valid header values. A configured origin is canonicalized when the config
+    /// is parsed, and the console's origin is serialized as ASCII, so either is
+    /// a valid header value; one that is not is skipped rather than panicked on.
     #[must_use]
-    pub fn to_header_values(&self) -> Vec<HeaderValue> {
-        if self.allowed_origins.is_empty() {
+    pub fn to_header_values(&self, console: &ConsoleConfig) -> Vec<HeaderValue> {
+        let mut origins: Vec<HeaderValue> = Vec::new();
+        for origin in self.allowed_origins.iter().cloned().chain(console.origin()) {
+            if let Ok(origin) = origin.parse()
+                && !origins.contains(&origin)
+            {
+                origins.push(origin);
+            }
+        }
+        if origins.is_empty() {
             vec![
                 "http://localhost:3000".parse().unwrap(),
                 "http://localhost:8080".parse().unwrap(),
@@ -190,10 +215,7 @@ impl CorsConfig {
                 "http://localhost:5173".parse().unwrap(),
             ]
         } else {
-            self.allowed_origins
-                .iter()
-                .filter_map(|origin| origin.parse().ok())
-                .collect()
+            origins
         }
     }
 }
@@ -355,7 +377,36 @@ impl ReferrerPolicy {
 
 #[cfg(test)]
 mod tests {
-    use super::UploadConfig;
+    use super::{CorsConfig, UploadConfig};
+    use crate::service::ConsoleConfig;
+
+    #[test]
+    fn cors_allows_the_console_alongside_configured_origins() {
+        let cors = CorsConfig {
+            allowed_origins: vec!["https://other.example".to_owned()],
+            ..CorsConfig::default()
+        };
+        let console = ConsoleConfig {
+            url: Some("https://App.Example.com/console".to_owned()),
+        };
+        assert_eq!(
+            cors.to_header_values(&console),
+            ["https://other.example", "https://app.example.com"]
+        );
+        let repeated = CorsConfig {
+            allowed_origins: vec!["https://app.example.com".to_owned()],
+            ..CorsConfig::default()
+        };
+        assert_eq!(
+            repeated.to_header_values(&console),
+            ["https://app.example.com"]
+        );
+        assert!(
+            CorsConfig::default()
+                .to_header_values(&ConsoleConfig::default())
+                .contains(&"http://localhost:3000".parse().unwrap())
+        );
+    }
 
     #[test]
     fn request_body_ceiling_is_never_below_the_default_body_limit() {

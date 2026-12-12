@@ -40,6 +40,7 @@ use aide::transform::TransformOperation;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use nvisy_postgres::types::IdentityProvider;
 
 use crate::extract::{AuthState, Json, Path, Query, SecurityContext, ValidateJson};
 use crate::handler::request::{
@@ -53,6 +54,14 @@ use crate::service::{
 
 /// Tracing target for OIDC sign-in operations.
 const TRACING_TARGET: &str = "nvisy_server::handler::auth_oidc";
+
+/// The route an OIDC provider returns the browser to once someone signs in.
+const CALLBACK_PATH: &str = "/auth/{provider}/callback";
+
+/// The callback route of `provider`, registered with it.
+pub(crate) fn oidc_callback_path(provider: IdentityProvider) -> String {
+    CALLBACK_PATH.replace("{provider}", &provider.to_string())
+}
 
 /// Begins an OIDC sign-in and returns the provider authorize URL.
 #[tracing::instrument(
@@ -336,7 +345,7 @@ pub fn public_routes() -> ApiRouter<ServiceState> {
         // so it is a plain route absent from the OpenAPI spec. It serves the
         // sign-in, link, and reauth flows (the stashed purpose selects the
         // action).
-        .route("/auth/{provider}/callback", get(oidc_callback))
+        .route(CALLBACK_PATH, get(oidc_callback))
         .with_path_items(|item| item.tag("Authentication"))
 }
 

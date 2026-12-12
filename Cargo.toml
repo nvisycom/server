@@ -47,7 +47,7 @@ debug = true
 # See for more details: https://github.com/rust-lang/cargo/issues/11329
 
 # Elide crates
-elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "eaa2922cbff411f5efd5f4b7dcf84fb70f039a70", default-features = false, features = [] }
+elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "091e6814a1030daba098f9261755d279b1a611af", default-features = false, features = [] }
 
 # Internal crates
 nvisy-core = { path = "./crates/nvisy-core", version = "0.1.0" }
@@ -98,6 +98,7 @@ tower-http = { version = "0.7", features = ["full"] }
 aide = { version = "0.16.0-alpha.4", features = ["axum", "macros", "scalar"] }
 schemars = { version = "1.2", features = ["uuid1", "jiff02", "semver1"] }
 indexmap = { version = "2.14", features = [] }
+pulldown-cmark = { version = "0.13", default-features = false, features = [] }
 
 # Authentication
 jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }

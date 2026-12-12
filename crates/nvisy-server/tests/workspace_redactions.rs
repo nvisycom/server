@@ -658,3 +658,38 @@ async fn a_notification_names_its_workspace() {
         0
     );
 }
+
+#[tokio::test]
+async fn the_certificate_names_each_policy_as_its_workspace_does() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+    let detection: Value = app
+        .server()
+        .get(&path)
+        .authorization_bearer(&owner.jwt)
+        .await
+        .json();
+    let (redaction, _) = redact(&app, &path, &owner).await;
+    let response = certificate(&app, workspace, &redaction, &owner).await;
+
+    // Each policy is the workspace's: its id is one the workspace can look up,
+    // and its name is the policy's display name.
+    let named = |policies: &Value, id: &str, name: &str| -> Vec<(String, String)> {
+        policies
+            .as_array()
+            .expect("the policies")
+            .iter()
+            .map(|policy| (policy[id].to_string(), policy[name].to_string()))
+            .collect()
+    };
+    let expected = named(&detection["policies"], "id", "displayName");
+    assert!(!expected.is_empty(), "{detection:#?}");
+    assert_eq!(
+        named(&response["certificate"]["policies"], "id", "name"),
+        expected,
+        "{response:#?}"
+    );
+}

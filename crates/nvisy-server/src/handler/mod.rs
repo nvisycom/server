@@ -40,7 +40,8 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 pub use utility::CustomRoutes;
 
-pub(crate) use self::connection_oauth::OAuthStateBucket;
+pub(crate) use self::auth_oidc::oidc_callback_path;
+pub(crate) use self::connection_oauth::{CONNECTION_OAUTH_CALLBACK_PATH, OAuthStateBucket};
 use crate::middleware::{csrf_protect, require_authentication, slide_session};
 use crate::response::ErrorKind;
 use crate::service::ServiceState;

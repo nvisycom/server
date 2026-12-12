@@ -316,6 +316,7 @@ diesel::table! {
     workspace_detection_policy_versions (detection_id, policy_version_id) {
         detection_id -> Uuid,
         policy_version_id -> Uuid,
+        position -> Int4,
     }
 }
 

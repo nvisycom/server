@@ -18,4 +18,6 @@ pub struct DetectionPolicyVersion {
     pub detection_id: Uuid,
     /// Policy version the analysis consumed.
     pub policy_version_id: Uuid,
+    /// Where the policy came in the analysis's policy list, from 0.
+    pub position: i32,
 }
