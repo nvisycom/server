@@ -15,7 +15,7 @@ mod account_notifications;
 mod avatars;
 mod capabilities;
 mod connection_oauth;
-mod detection_audits;
+mod detection_reports;
 mod monitors;
 pub mod request;
 pub mod response;
@@ -86,7 +86,7 @@ fn private_routes(service_state: &ServiceState) -> ApiRouter<ServiceState> {
             service_state.upload.max_file_body_bytes,
         ))
         .merge(workspace_detections::routes())
-        .merge(detection_audits::routes())
+        .merge(detection_reports::routes())
         .merge(workspace_redactions::routes())
         .merge(workspace_policies::routes())
         .merge(capabilities::private_routes())

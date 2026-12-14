@@ -2,7 +2,7 @@
 //!
 //! Several rows carry a nullable blob pointer, with its own retention expiry,
 //! whose bytes are released while the row itself is kept: a document's bytes, a
-//! detection's enrichment intermediate and its base-analysis (audit) findings, and
+//! detection's enrichment intermediate and its report findings, and
 //! a redaction's review-analysis findings and its certificate. Each is released
 //! the same way — find the rows whose expiry for that pointer has passed, null
 //! the pointer, and drop the reference so the blob reaper can purge the bytes.
@@ -124,15 +124,15 @@ clear_expired_blob_pointer! {
 }
 
 clear_expired_blob_pointer! {
-    /// Reclaims detections' expired base-analysis (audit) bytes.
-    pub fn clear_expired_detection_audits on workspace_detections.audit_blob_id,
-    expiring_on crate::schema::workspace_detections::audit_expires_at
+    /// Reclaims detections' expired report bytes.
+    pub fn clear_expired_detection_reports on workspace_detections.report_blob_id,
+    expiring_on crate::schema::workspace_detections::report_expires_at
 }
 
 clear_expired_blob_pointer! {
     /// Reclaims redactions' expired review-analysis bytes.
-    pub fn clear_expired_review_audits on workspace_redactions.review_audit_blob_id,
-    expiring_on crate::schema::workspace_redactions::review_audit_expires_at
+    pub fn clear_expired_applied_reports on workspace_redactions.applied_report_blob_id,
+    expiring_on crate::schema::workspace_redactions::applied_report_expires_at
 }
 
 clear_expired_blob_pointer! {
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clearing_a_detection_audit_keeps_the_row_and_nulls_the_pointer() -> anyhow::Result<()>
+    async fn clearing_a_detection_report_keeps_the_row_and_nulls_the_pointer() -> anyhow::Result<()>
     {
         use crate::schema::workspace_detections::{self, dsl};
 
@@ -210,18 +210,18 @@ mod tests {
             ))
             .await?;
 
-        // Attach a base-analysis blob (records the reference), then point the
+        // Attach a report blob (records the reference), then point the
         // detection at it — mirroring what finalize does.
         let blob = conn
             .find_or_create_blob(NewBlob::test(seeded.workspace_id))
             .await?;
         diesel::update(workspace_detections::table.filter(dsl::id.eq(detection.id)))
-            .set(dsl::audit_blob_id.eq(Some(blob.id)))
+            .set(dsl::report_blob_id.eq(Some(blob.id)))
             .execute(&mut conn)
             .await?;
-        backdate::detection_audit_expiry(&mut conn, detection.id, an_hour_ago()).await?;
+        backdate::detection_report_expiry(&mut conn, detection.id, an_hour_ago()).await?;
 
-        let cleared = clear_expired_detection_audits(&mut conn, 50).await?;
+        let cleared = clear_expired_detection_reports(&mut conn, 50).await?;
         assert_eq!(cleared, 1);
 
         // The detection row survives (a ledger record); its pointer is nulled and
@@ -230,13 +230,17 @@ mod tests {
             .find_workspace_detection_by_id(seeded.workspace_id, detection.id)
             .await?
             .expect("detection row survives");
-        assert!(kept.audit_blob_id.is_none(), "the audit pointer is nulled");
+        assert!(
+            kept.report_blob_id.is_none(),
+            "the report pointer is nulled"
+        );
         assert_eq!(conn.find_blob_by_id(blob.id).await?.unwrap().ref_count, 0);
         Ok(())
     }
 
     #[tokio::test]
-    async fn clearing_a_review_audit_keeps_the_row_and_nulls_the_pointer() -> anyhow::Result<()> {
+    async fn clearing_an_applied_report_keeps_the_row_and_nulls_the_pointer() -> anyhow::Result<()>
+    {
         let db = TestDatabase::start().await;
         let seeded = db.seed_document().await;
         let mut conn = db.client.get_connection().await?;
@@ -253,13 +257,13 @@ mod tests {
             .await?;
         let redaction = conn
             .create_redaction(NewWorkspaceRedaction {
-                review_audit_blob_id: Some(blob.id),
-                review_audit_expires_at: Some(an_hour_ago().into()),
+                applied_report_blob_id: Some(blob.id),
+                applied_report_expires_at: Some(an_hour_ago().into()),
                 ..NewWorkspaceRedaction::test(detection.id, seeded.account_id)
             })
             .await?;
 
-        let cleared = clear_expired_review_audits(&mut conn, 50).await?;
+        let cleared = clear_expired_applied_reports(&mut conn, 50).await?;
         assert_eq!(cleared, 1);
 
         let kept = conn
@@ -267,8 +271,8 @@ mod tests {
             .await?
             .expect("redaction row survives");
         assert!(
-            kept.review_audit_blob_id.is_none(),
-            "the review-audit pointer is nulled"
+            kept.applied_report_blob_id.is_none(),
+            "the applied report pointer is nulled"
         );
         assert_eq!(conn.find_blob_by_id(blob.id).await?.unwrap().ref_count, 0);
         Ok(())

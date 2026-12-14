@@ -4,7 +4,7 @@ use nvisy_core::Secret;
 
 /// Connection settings for the first-party S3-compatible blob store.
 ///
-/// A single S3 bucket holds every logical store (files, audits, avatars);
+/// A single S3 bucket holds every logical store (files, reports, avatars);
 /// [`Bucket`] prefixes keep them apart within it, so a deployment provisions one
 /// bucket rather than one per kind. `endpoint` selects the backend: set targets
 /// an S3-compatible server (`RustFS`, `MinIO`, R2, …); unset targets AWS S3

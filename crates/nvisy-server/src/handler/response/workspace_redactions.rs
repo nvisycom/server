@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{AccountRef, Page, WorkspaceRef};
 use crate::domain::output::{
-    CertificateAction, CertificateProof, RedactionCertificate, ReviewAudit,
+    CertificateAction, CertificateProof, RedactionCertificate, RedactionReport,
 };
 use crate::service::CertificateReference;
 
@@ -23,8 +23,8 @@ use crate::service::CertificateReference;
 ///
 /// A redaction is one redact pass over a detection, produced with a specific set
 /// of reviewer edits. It owns the redacted output document (downloadable through
-/// the normal file endpoints) and a review audit recording what was redacted and
-/// why (fetched from the redaction's `review` endpoint).
+/// the normal file endpoints) and an applied report recording what was redacted and
+/// why (fetched from the redaction's `report` endpoint).
 ///
 /// Named `WorkspaceRedactionResult` rather than `Redaction` because the engine's audit
 /// schema already carries a `Redaction` (an audit event), and the two must not
@@ -72,28 +72,28 @@ impl WorkspaceRedactionResult {
     }
 }
 
-/// Response type for a redaction's review audit.
+/// Response type for a redaction's applied report.
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkspaceRedactionReview {
+pub struct WorkspaceRedactionReport {
     /// The applied report: every entity's trail, from detection through the
     /// reviewer decisions in force at redact time to the redaction that ran on
     /// it. Each reviewer event's `by` is the account id of the reviewer who made
     /// that decision.
     pub report: AppliedReport,
-    /// The accounts the audit's reviewer events name, resolved so a client can
+    /// The accounts the applied report's reviewer events name, resolved so a client can
     /// show who decided each one without a lookup. A reviewer who has since left
     /// the workspace still resolves.
     pub accounts: Vec<AccountRef>,
 }
 
-impl WorkspaceRedactionReview {
-    /// Creates the response from the review audit and its resolved accounts.
+impl WorkspaceRedactionReport {
+    /// Creates the response from the applied report and its resolved accounts.
     #[must_use]
-    pub fn from_output(review: ReviewAudit) -> Self {
+    pub fn from_output(report: RedactionReport) -> Self {
         Self {
-            report: review.report,
-            accounts: review.accounts.into_iter().map(AccountRef::from).collect(),
+            report: report.report,
+            accounts: report.accounts.into_iter().map(AccountRef::from).collect(),
         }
     }
 }

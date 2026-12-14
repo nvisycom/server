@@ -72,6 +72,56 @@ async fn detection_create_declares_the_idempotency_key() {
     assert_eq!(header["schema"]["maxLength"], 255);
 }
 
+/// The entity endpoints declare the conditional-request contract: the
+/// `If-None-Match` header they accept, and the `ETag` and `Cache-Control` headers
+/// on both the full response and the `304`.
+#[tokio::test]
+async fn entity_endpoints_declare_their_conditional_requests() {
+    let app = TestApp::spawn().await;
+    let spec = app.openapi().await;
+
+    for path in [
+        "/workspaces/{workspaceId}/detections/{detectionId}/entities",
+        "/workspaces/{workspaceId}/detections/{detectionId}/entities/{entityId}",
+    ] {
+        let operation = &spec["paths"][path]["get"];
+        let parameters = operation["parameters"]
+            .as_array()
+            .expect("the operation has parameters");
+        // Header names are case-insensitive; the typed header declares it lowercase.
+        let if_none_match = parameters
+            .iter()
+            .find(|p| {
+                p["in"] == "header"
+                    && p["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("If-None-Match"))
+            })
+            .unwrap_or_else(|| panic!("{path} declares If-None-Match"));
+        assert!(
+            if_none_match.get("required").is_none_or(|r| r == false),
+            "{path}: If-None-Match is optional",
+        );
+        assert!(
+            if_none_match["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty()),
+            "{path}: If-None-Match is described",
+        );
+        for status in ["200", "304"] {
+            let headers = &operation["responses"][status]["headers"];
+            assert!(
+                headers.get("ETag").is_some(),
+                "{path} {status} declares ETag"
+            );
+            assert!(
+                headers.get("Cache-Control").is_some(),
+                "{path} {status} declares Cache-Control",
+            );
+        }
+    }
+}
+
 /// Operations whose body may be omitted document it as not required.
 #[tokio::test]
 async fn optional_request_bodies_are_not_required() {

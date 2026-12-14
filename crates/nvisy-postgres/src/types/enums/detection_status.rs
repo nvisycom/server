@@ -24,7 +24,7 @@ db_enum! {
 
 impl DetectionStatus {
     /// In-progress statuses: a detection is still analyzing — enqueued or
-    /// running — so its input and audit files must not expire yet. `Complete` is
+    /// running — so its input and report files must not expire yet. `Complete` is
     /// excluded (it is terminal), so holding it would pin those files forever.
     pub const IN_PROGRESS: [DetectionStatus; 2] =
         [DetectionStatus::Pending, DetectionStatus::Executing];

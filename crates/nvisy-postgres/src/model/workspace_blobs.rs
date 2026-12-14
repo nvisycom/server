@@ -1,7 +1,7 @@
 //! Blob model for `PostgreSQL` database operations.
 //!
 //! A blob is a content-addressed lump of stored bytes. It is shared: two
-//! documents, audits, or intermediates with identical bytes point at the same
+//! documents, reports, or intermediates with identical bytes point at the same
 //! blob, and `ref_count` tracks how many references it has. The reaper purges a
 //! blob's backing object once `ref_count` reaches zero; retention is enforced by
 //! each referrer releasing its reference when its window passes.
@@ -29,7 +29,7 @@ pub struct Blob {
     pub storage_path: String,
     /// Object-store bucket the bytes live in.
     pub storage_bucket: String,
-    /// The engine's 32-byte digest of an audit or intermediates blob, checked
+    /// The engine's 32-byte digest of a report or intermediates blob, checked
     /// when the blob is read back. `None` for blobs the engine does not read
     /// back (documents, avatars).
     pub audit_digest: Option<Vec<u8>>,
@@ -67,7 +67,7 @@ pub struct NewBlob {
     pub storage_path: String,
     /// Object-store bucket.
     pub storage_bucket: String,
-    /// The engine's 32-byte digest of an audit or intermediates blob; `None` for
+    /// The engine's 32-byte digest of a report or intermediates blob; `None` for
     /// other blobs.
     pub audit_digest: Option<Vec<u8>>,
 }

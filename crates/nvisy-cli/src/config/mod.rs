@@ -7,7 +7,8 @@
 //! ├── server: ServerConfig         # Host, port, TLS, shutdown
 //! ├── middleware: MiddlewareArgs    # CORS, OpenAPI, recovery/timeouts
 //! ├── service: ServiceArgs          # Postgres, NATS, S3, crypto, session keys, engine, health, sync, cloud files, uploads
-//! └── reqwest: ReqwestConfig        # HTTP client for webhook delivery
+//! ├── reqwest: ReqwestConfig        # HTTP client for webhook delivery
+//! └── log_file: Option<PathBuf>     # Optional uncolored copy of the logs
 //! ```
 //!
 //! The library config types derive their clap/env wiring directly behind a
@@ -27,16 +28,23 @@
 
 mod server;
 
+use std::fs::File;
+use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
 
+use anyhow::Context;
 use clap::Parser;
 use nvisy_server::ServiceArgs;
 use nvisy_server::middleware::MiddlewareArgs;
 use nvisy_server::service::ServiceState;
 use nvisy_webhook::reqwest::{ReqwestClient, ReqwestConfig};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::fmt::FormatFields;
+use tracing_subscriber::fmt::format::{DefaultFields, Writer};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, fmt};
 
 pub use self::server::ServerConfig;
 use crate::server::TRACING_TARGET_STARTUP;
@@ -51,6 +59,7 @@ pub const TRACING_TARGET_CONFIG: &str = "nvisy_cli::config";
 /// - [`MiddlewareArgs`]: HTTP middleware (CORS, `OpenAPI`, recovery)
 /// - [`ServiceArgs`]: External services, resources, and request limits
 /// - [`ReqwestConfig`]: HTTP client configuration for webhook delivery
+/// - A log file for an uncolored copy of the logs
 #[derive(Debug, Clone, Parser)]
 #[command(name = "nvisy")]
 #[command(about = "Nvisy document processing server")]
@@ -72,6 +81,10 @@ pub struct Cli {
     /// HTTP client configuration for webhook delivery.
     #[clap(flatten, next_help_heading = "Webhook HTTP client")]
     pub reqwest: ReqwestConfig,
+
+    /// File that also receives the logs, without colors (overwritten on start).
+    #[arg(long, env = "LOG_FILE", help_heading = "Logging")]
+    pub log_file: Option<PathBuf>,
 }
 
 impl Cli {
@@ -103,15 +116,34 @@ impl Cli {
     fn load_dotenv() {}
 
     /// Initializes tracing with environment-based filtering.
-    pub fn init_tracing() {
+    ///
+    /// Logs go to stdout and, when a log file is configured, to that file too.
+    pub fn init_tracing(&self) -> anyhow::Result<()> {
         let filter = EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| EnvFilter::new("info"))
             .add_directive("async_nats=warn".parse().expect("valid log directive"));
 
+        let file_layer = match &self.log_file {
+            Some(path) => {
+                let file = File::create(path)
+                    .with_context(|| format!("failed to create log file {}", path.display()))?;
+                Some(
+                    fmt::layer()
+                        .with_ansi(false)
+                        .fmt_fields(PlainFields::default())
+                        .with_writer(Arc::new(file)),
+                )
+            }
+            None => None,
+        };
+
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer())
+            .with(fmt::layer())
+            .with(file_layer)
             .init();
+
+        Ok(())
     }
 
     /// Logs build information at debug level.
@@ -154,5 +186,23 @@ impl Cli {
     pub async fn service_state(&self) -> anyhow::Result<ServiceState> {
         let webhook = ReqwestClient::new(&self.reqwest).into_service();
         Ok(ServiceState::from_config(self.service.clone(), webhook).await?)
+    }
+}
+
+/// Span and event field formatter for the log file.
+///
+/// Formats exactly like [`DefaultFields`], but as its own type: span fields are
+/// formatted once per formatter type and cached, so sharing [`DefaultFields`]
+/// with the colored stdout layer would copy its escape codes into the file.
+#[derive(Debug, Default)]
+struct PlainFields(DefaultFields);
+
+impl<'writer> FormatFields<'writer> for PlainFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        writer: Writer<'writer>,
+        fields: R,
+    ) -> std::fmt::Result {
+        self.0.format_fields(writer, fields)
     }
 }

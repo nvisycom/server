@@ -214,8 +214,8 @@ impl WorkspaceRepository for PgConnection {
         // transaction so it all commits together.
         //
         // Blob references live on documents (`blob_id`), detections
-        // (`intermediate_blob_id` and `audit_blob_id`), and redactions
-        // (`review_audit_blob_id` and `certificate_blob_id`). Each
+        // (`intermediate_blob_id` and `report_blob_id`), and redactions
+        // (`applied_report_blob_id` and `certificate_blob_id`). Each
         // `UPDATE ... WHERE deleted_at IS NULL` is idempotent (a second pass
         // matches no live row), so a reference is never double-dropped.
         self.transaction(async |conn| {
@@ -242,13 +242,13 @@ impl WorkspaceRepository for PgConnection {
             .set(workspace_detections::deleted_at.eq(now))
             .returning((
                 workspace_detections::intermediate_blob_id,
-                workspace_detections::audit_blob_id,
+                workspace_detections::report_blob_id,
             ))
             .get_results(conn)
             .await?;
-            for (intermediate, audit) in detection_blobs {
+            for (intermediate, report) in detection_blobs {
                 refs.extend(intermediate);
-                refs.extend(audit);
+                refs.extend(report);
             }
 
             // Redactions scope to the workspace through their detection; each holds
@@ -266,7 +266,7 @@ impl WorkspaceRepository for PgConnection {
             )
             .set(workspace_redactions::deleted_at.eq(now))
             .returning((
-                workspace_redactions::review_audit_blob_id,
+                workspace_redactions::applied_report_blob_id,
                 workspace_redactions::certificate_blob_id,
             ))
             .get_results(conn)

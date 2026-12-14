@@ -32,6 +32,13 @@ documentation = "https://docs.rs/nvisy-server"
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
 
+# Dev builds optimise dependencies (not workspace crates), so local timings
+# are realistic: serde, blake3 and the AEAD ciphers dominate loading a stored
+# report and are slow unoptimised. Dependencies rebuild rarely, so this costs
+# little compile time after the first build.
+[profile.dev.package."*"]
+opt-level = 3
+
 # Release-optimised build that keeps full debuginfo, for profiling with a
 # sampling profiler (e.g. `samply record --profile profiling`). Optimisations
 # match `release`, so the numbers are representative; the debuginfo lets the
@@ -47,7 +54,7 @@ debug = true
 # See for more details: https://github.com/rust-lang/cargo/issues/11329
 
 # Elide crates
-elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "091e6814a1030daba098f9261755d279b1a611af", default-features = false, features = [] }
+elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "c3c5bdc79cd5fb951751d900422c2a227ed0d23e", default-features = false, features = [] }
 
 # Internal crates
 nvisy-core = { path = "./crates/nvisy-core", version = "0.1.0" }

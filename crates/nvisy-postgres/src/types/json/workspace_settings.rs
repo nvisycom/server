@@ -148,7 +148,7 @@ mod tests {
             "review": { "minApprovals": 3 },
             "retention": {
                 "originalDocuments": { "mode": "persistent", "days": 30 },
-                "auditLogs": { "mode": "fixed", "days": 30 },
+                "reports": { "mode": "fixed", "days": 30 },
             },
         }))
         .or_default();
@@ -159,7 +159,7 @@ mod tests {
             "a valid sibling scope is kept",
         );
         assert_eq!(
-            settings.retention.audit_logs,
+            settings.retention.reports,
             Retention::default(),
             "only the stale scope resets",
         );

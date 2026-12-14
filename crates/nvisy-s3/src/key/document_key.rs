@@ -1,4 +1,4 @@
-//! Two-UUID keys for documents, audits, and pipeline intermediates.
+//! Two-UUID keys for documents, reports, and pipeline intermediates.
 
 use std::fmt;
 use std::str::FromStr;
@@ -67,11 +67,11 @@ workspace_object_key!(
 );
 
 workspace_object_key!(
-    /// A key for a detection's audit: the engine's record of what was found and
-    /// redacted, `audit_{ids}`.
-    AuditKey,
-    "audit_",
-    Bucket::Audits
+    /// A key for engine output: a detection's report, a redaction's applied
+    /// report or its certificate, `report_{ids}`.
+    ReportKey,
+    "report_",
+    Bucket::Reports
 );
 
 workspace_object_key!(
@@ -115,15 +115,15 @@ mod tests {
             document.to_string().parse::<DocumentKey>().unwrap(),
             document
         );
-        assert!(DocumentKey::from_str("audit_abc").is_err());
+        assert!(DocumentKey::from_str("report_abc").is_err());
         assert!(DocumentKey::from_str("abc").is_err());
 
-        let audit = key(|workspace_id, object_id| AuditKey {
+        let report = key(|workspace_id, object_id| ReportKey {
             workspace_id,
             object_id,
         });
-        assert_eq!(audit.to_string().parse::<AuditKey>().unwrap(), audit);
-        assert!(AuditKey::from_str("document_abc").is_err());
+        assert_eq!(report.to_string().parse::<ReportKey>().unwrap(), report);
+        assert!(ReportKey::from_str("document_abc").is_err());
 
         let intermediate = key(|workspace_id, object_id| IntermediateKey {
             workspace_id,
@@ -133,6 +133,6 @@ mod tests {
             intermediate.to_string().parse::<IntermediateKey>().unwrap(),
             intermediate
         );
-        assert!(IntermediateKey::from_str("audit_abc").is_err());
+        assert!(IntermediateKey::from_str("report_abc").is_err());
     }
 }

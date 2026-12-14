@@ -157,7 +157,7 @@ impl_di_new! {
     // undecodable format).
     DocumentStager => |state| state.infra.blobs.clone(), state.crypto.clone(), state.engine.clone();
     // The detection queue (broadcast status and wake the drainer after a create),
-    // plus the blob reader (load a detection's base analysis to validate reviewer
+    // plus the blob reader (load a detection's report to validate reviewer
     // edits against it before storing them).
     crate::domain::WorkspaceDetectionService =>
         |state| state.infra.postgres.clone(), DetectionQueue::from_ref(state),

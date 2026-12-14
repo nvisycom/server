@@ -173,7 +173,7 @@ pub struct RedactWorkspaceDetection {
 /// Request payload to set a detection's reviewer edits.
 ///
 /// The edits (suppress a false positive, retag a detection, add one the analysis
-/// missed) persist on the detection and are layered over its base analysis at redact
+/// missed) persist on the detection and are layered over its report at redact
 /// time, so they survive between redactions. They replace the detection's edits as a
 /// whole: a decision left unchanged keeps its author, and a new or changed one is
 /// credited to the caller. Omit `edits` to clear them.

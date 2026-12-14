@@ -237,7 +237,7 @@ pub trait WorkspaceDetectionRepository {
     /// `false` if the claim has gone stale (another worker re-claimed the
     /// detection after the lease expired), so the caller can abort without
     /// stamping over the new owner's work. `updates` carries the analyze results
-    /// (audit blob, metadata); status and the claim guard are applied here.
+    /// (report blob, metadata); status and the claim guard are applied here.
     fn finalize_detection(
         &mut self,
         detection_id: Uuid,

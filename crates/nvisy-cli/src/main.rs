@@ -39,7 +39,7 @@ async fn main() {
 /// Main application entry point.
 async fn run() -> anyhow::Result<()> {
     let cli = Cli::init();
-    Cli::init_tracing();
+    cli.init_tracing()?;
 
     cli.log();
 

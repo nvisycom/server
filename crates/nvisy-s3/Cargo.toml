@@ -1,6 +1,6 @@
 [package]
 name = "nvisy-s3"
-description = "First-party S3-compatible blob storage (files, audits, avatars) for Nvisy"
+description = "First-party S3-compatible blob storage (files, reports, avatars) for Nvisy"
 readme = "./README.md"
 keywords = ["nvisy", "s3", "object-storage", "storage"]
 categories = ["filesystem"]

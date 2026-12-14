@@ -12,7 +12,7 @@ use elide_runtime::file::Document;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::deployment::Deployment;
 use elide_runtime::provider::{Provider, RequestContext};
-use elide_runtime::{Analyzed, Engine};
+use elide_runtime::{AnalyzedDocument, Engine};
 use uuid::Uuid;
 
 use super::certificate::{CertificateIssuer, CertificateReference};
@@ -106,7 +106,7 @@ impl EngineService {
         document: Document,
         policies: Vec<Policy>,
         request: RequestContext,
-    ) -> EngineResult<Analyzed> {
+    ) -> EngineResult<AnalyzedDocument> {
         let engine = self.engine.clone();
         let handle = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {

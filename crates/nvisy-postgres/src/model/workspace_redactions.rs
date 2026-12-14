@@ -10,8 +10,8 @@ use crate::schema::workspace_redactions;
 ///
 /// A detection can be redacted many times — each redact request may carry a
 /// different set of reviewer edits — so each redaction is its own row. Its review
-/// audit (the engine's findings after the reviewer edits were applied) is the blob
-/// pointed at by `review_audit_blob_id`, its certificate the blob pointed at by
+/// report (the engine's findings after the reviewer edits were applied) is the blob
+/// pointed at by `applied_report_blob_id`, its certificate the blob pointed at by
 /// `certificate_blob_id`, and the redacted output is a [`WorkspaceDocument`] of
 /// kind `redacted`.
 ///
@@ -31,13 +31,13 @@ pub struct WorkspaceRedaction {
     pub output_document_id: Option<Uuid>,
     /// Review-analysis (findings after reviewer edits) blob. `None` once the bytes
     /// are reclaimed on retention (the row is kept). A blob reference.
-    pub review_audit_blob_id: Option<Uuid>,
-    /// When the review audit's bytes are released (audit-logs retention).
-    pub review_audit_expires_at: Option<Timestamp>,
+    pub applied_report_blob_id: Option<Uuid>,
+    /// When the applied report's bytes are released (reports retention).
+    pub applied_report_expires_at: Option<Timestamp>,
     /// Certificate blob: what the redaction withheld and why. `None` once the
     /// bytes are reclaimed on retention (the row is kept). A blob reference.
     pub certificate_blob_id: Option<Uuid>,
-    /// When the certificate's bytes are released (audit-logs retention).
+    /// When the certificate's bytes are released (reports retention).
     pub certificate_expires_at: Option<Timestamp>,
     /// The certificate's public number, referenced as `CERT-<number>`: random,
     /// eight digits, and unique, drawn by the database on insert.
@@ -62,9 +62,9 @@ pub struct NewWorkspaceRedaction {
     /// Redacted output document this redaction produced.
     pub output_document_id: Option<Uuid>,
     /// Review-analysis (findings after reviewer edits) blob this redaction produced.
-    pub review_audit_blob_id: Option<Uuid>,
-    /// When the review audit's bytes are released.
-    pub review_audit_expires_at: Option<Timestamp>,
+    pub applied_report_blob_id: Option<Uuid>,
+    /// When the applied report's bytes are released.
+    pub applied_report_expires_at: Option<Timestamp>,
     /// Certificate blob this redaction produced.
     pub certificate_blob_id: Option<Uuid>,
     /// When the certificate's bytes are released.
@@ -80,8 +80,8 @@ impl NewWorkspaceRedaction {
             detection_id,
             account_id,
             output_document_id: None,
-            review_audit_blob_id: None,
-            review_audit_expires_at: None,
+            applied_report_blob_id: None,
+            applied_report_expires_at: None,
             certificate_blob_id: None,
             certificate_expires_at: None,
         }

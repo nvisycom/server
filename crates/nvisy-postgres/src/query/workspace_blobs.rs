@@ -1,6 +1,6 @@
 //! Workspace blob repository: content-addressed, shared, ref-counted bytes.
 //!
-//! A blob is the raw bytes behind a document, an audit, or a detection's
+//! A blob is the raw bytes behind a document, a report, or a detection's
 //! intermediate. Identical content in a workspace is stored once and shared:
 //! [`find_or_create_blob`](WorkspaceBlobRepository::find_or_create_blob) reuses a
 //! live blob with the same `(workspace_id, content_hash, file_size_bytes,
@@ -268,18 +268,18 @@ mod tests {
 
         // Same content and size, different buckets: read with different key types,
         // so they must not share a blob.
-        let mut audit = NewBlob::test(seeded.workspace_id);
-        audit.storage_bucket = "DOCUMENT_AUDITS".to_owned();
-        let mut intermediate = audit.clone();
-        intermediate.storage_path = format!("{}-i", audit.storage_path);
+        let mut report = NewBlob::test(seeded.workspace_id);
+        report.storage_bucket = "DOCUMENT_REPORTS".to_owned();
+        let mut intermediate = report.clone();
+        intermediate.storage_path = format!("{}-i", report.storage_path);
         intermediate.storage_bucket = "INTERMEDIATES".to_owned();
 
-        let a = conn.find_or_create_blob(audit.clone()).await?;
+        let a = conn.find_or_create_blob(report.clone()).await?;
         let i = conn.find_or_create_blob(intermediate).await?;
         assert_ne!(a.id, i.id, "different buckets must not deduplicate");
 
         // Same bucket + content still deduplicates.
-        let a2 = conn.find_or_create_blob(audit).await?;
+        let a2 = conn.find_or_create_blob(report).await?;
         assert_eq!(a2.id, a.id);
         assert_eq!(a2.ref_count, 2);
         Ok(())

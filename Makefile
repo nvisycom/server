@@ -126,6 +126,7 @@ reset: ## Resets Docker containers (down -v, then up -d).
 # built-in pattern recognizers only.
 INFERENCE_PROFILES := $(if $(NER),--profile ner) $(if $(OCR),--profile ocr) $(if $(STT),--profile stt)
 INFERENCE_SERVICES := $(if $(NER),ner) $(if $(OCR),ocr) $(if $(STT),stt)
+ENGINE_CONFIG := target/engine-config.json
 
 .PHONY: run
 run: ## Runs the server (NATS, Postgres, RustFS first). Set NER=1, OCR=1, and/or STT=1 to also start that inference service.
@@ -136,27 +137,12 @@ run: ## Runs the server (NATS, Postgres, RustFS first). Set NER=1, OCR=1, and/or
 ifneq ($(strip $(INFERENCE_PROFILES)),)
 	@$(call log,Starting inference services (first run downloads their models)...)
 	@docker compose -f ./docker/compose.yaml $(INFERENCE_PROFILES) up -d --wait $(INFERENCE_SERVICES)
+	@mkdir -p $(dir $(ENGINE_CONFIG))
+	@NER=$(if $(NER),1) OCR=$(if $(OCR),1) STT=$(if $(STT),1) ./scripts/gen-engine-config.sh > $(ENGINE_CONFIG)
 endif
-	@$(call log,Starting server... (output also written to latest.log))
-	@# Tee via process substitution rather than a pipe: a pipe would put `tee`
-	@# in the foreground process group, so Ctrl+C (SIGINT) kills `tee` first and
-	@# the server's stdout becomes a broken pipe — its graceful-shutdown logs are
-	@# then lost and, under `pipefail`, the recipe reports exit 130. With `> >(tee)`
-	@# the server owns the terminal and receives the signal directly; its shutdown
-	@# runs and is logged, and the process exits cleanly.
-	@# The engine config is generated from the enabled services, so it always
-	@# matches the running stack and its resolved ports; no config file is used
-	@# when none are enabled.
-	@bash -c '\
-		set -o pipefail; \
-		engine_env=; \
-		if [ -n "$(strip $(INFERENCE_PROFILES))" ]; then \
-			engine_config=$$(mktemp); \
-			trap "rm -f \"$$engine_config\"" EXIT; \
-			NER=$(if $(NER),1) OCR=$(if $(OCR),1) STT=$(if $(STT),1) ./scripts/gen-engine-config.sh > "$$engine_config"; \
-			engine_env="ENGINE_CONFIG_FILEPATH=$$engine_config"; \
-		fi; \
-		env $$engine_env cargo run --features dotenv --bin nvisy-cli > >(tee latest.log) 2>&1'
+	@$(call log,Starting server... (logs also written to latest.log))
+	@$(if $(strip $(INFERENCE_PROFILES)),ENGINE_CONFIG_FILEPATH=$(ENGINE_CONFIG)) LOG_FILE=latest.log \
+		cargo run --features dotenv --bin nvisy-cli
 
 .PHONY: generate-all
 generate-all: generate-env generate-keys generate-migrations

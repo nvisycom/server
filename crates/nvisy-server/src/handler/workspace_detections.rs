@@ -98,7 +98,7 @@ fn create_detection_docs(op: TransformOperation) -> TransformOperation {
              detection in the `pending` state; the analysis runs \
              in the background. Watch the detection's status via the SSE stream at \
              `.../detections/{detectionId}/events` (or re-read the detection) and \
-             fetch the findings from `.../detections/{detectionId}/analysis` once it \
+             fetch the findings from `.../detections/{detectionId}/entities` once it \
              reaches `complete`. A repeated Idempotency-Key returns the existing \
              detection.",
         )
@@ -368,7 +368,7 @@ fn redact_detection_docs(op: TransformOperation) -> TransformOperation {
             "Applies the detection's policies to its stored analysis — with the \
              detection's reviewer edits layered on first (set via the edit endpoint), each under \
              the reviewer who set it — and produces a new redaction: a redacted document plus a \
-             review audit recording what was redacted and who decided each edit. A detection can be redacted more than once. The body is \
+             applied report recording what was redacted and who decided each edit. A detection can be redacted more than once. The body is \
              optional; a policy using the `encrypt` or `hmac_hash` operator needs its `key` \
              (32 bytes, base64), which is used for this request only and never stored, so \
              only its holder can decrypt the values or match the pseudonyms. Requires \
@@ -379,7 +379,7 @@ fn redact_detection_docs(op: TransformOperation) -> TransformOperation {
 }
 
 /// Replaces (or clears) a detection's reviewer edits, which are layered over
-/// its base analysis at redact time and persist between redactions. Requires
+/// its report at redact time and persist between redactions. Requires
 /// `RunRedactions`.
 #[tracing::instrument(
     skip_all,
@@ -398,7 +398,7 @@ async fn edit_detection(
     let workspace = &authz.workspace;
     let detection_id = path_params.detection_id.as_uuid();
 
-    // The domain validates the edits against the detection's base analysis before
+    // The domain validates the edits against the detection's report before
     // storing (an unknown target or wrong modality → 400), so an invalid set never
     // wedges a later redaction.
     detections
@@ -433,7 +433,7 @@ fn edit_detection_docs(op: TransformOperation) -> TransformOperation {
              audit event names the reviewer who made that decision. A retag's label and location \
              are separate decisions. The edits are validated against the detection's analysis \
              before being stored (400 on an unknown target, a modality mismatch, or a \
-             contradiction), persist on the detection, and are layered over its base analysis at \
+             contradiction), persist on the detection, and are layered over its report at \
              redact time so they survive between redactions. Text spans \
              are UTF-8 byte offsets into the decoded text, not character offsets. Pass the \
              `editSetRev` you last read; a stale value is rejected with 409. Requires \

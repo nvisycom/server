@@ -2,7 +2,7 @@
 //!
 //! Consumes [`DetectionJob`]s from the `DetectionStream` work-queue and runs a
 //! detection's analysis in the background: builds the document, analyzes it with
-//! the detection's policies, stores the encrypted audit, and marks the detection
+//! the detection's policies, stores the encrypted report, and marks the detection
 //! `Complete` (or `Failed`). Each terminal transition is broadcast on the
 //! detection's core-NATS status subject (for SSE watchers) and emitted as a
 //! webhook event.
@@ -262,7 +262,7 @@ impl DetectionWorker {
     /// Manages its own connection lifecycle in three phases so a pooled
     /// connection is never held across the analysis inference: phase 1 reads the
     /// inputs under a connection and releases it, phase 2 runs the (slow) document
-    /// build, analysis, and audit staging with no connection held, and phase 3
+    /// build, analysis, and report staging with no connection held, and phase 3
     /// re-acquires a connection only for the finalize transaction.
     async fn detect(
         &self,
@@ -322,7 +322,7 @@ impl DetectionWorker {
             )
         };
 
-        // Phase 2: the slow work — document build, analysis inference, and audit
+        // Phase 2: the slow work — document build, analysis inference, and report
         // staging — runs with no DB connection held. Analysis runs on a blocking
         // thread (`analyze_blocking`): with the local recognizer lineup it is
         // CPU-bound and would otherwise pin an async worker thread for the whole
@@ -336,11 +336,11 @@ impl DetectionWorker {
             .engine
             .analyze_blocking(engine_document, policies, request)
             .await?;
-        let audit = &analyzed.audit;
-        let finding_count = detection_decisions::finding_count(&audit.report);
+        let pending = &analyzed.pending;
+        let finding_count = detection_decisions::finding_count(&pending.report);
 
-        // Write the (non-transactional) audit object first, then commit its blob
-        // and base-audit row together with the detection's status in one
+        // Write the (non-transactional) report object first, then commit its blob
+        // and report row together with the detection's status in one
         // transaction below.
         let retention_override = detection
             .retention_override
@@ -366,18 +366,18 @@ impl DetectionWorker {
             &completed_event,
         )?;
 
-        let audit_blob = self
+        let report_blob = self
             .writer
-            .stage_audit(
+            .stage_report(
                 detection.workspace_id,
                 retention_override.as_ref(),
                 &settings.retention,
-                audit,
+                pending,
             )
             .await?;
 
         // Stage the enrichment intermediates (OCR layout, transcript, tokenized
-        // text) beside the audit, so the client can read them and add entities the
+        // text) beside the report, so the client can read them and add entities the
         // analysis missed. An analysis that ran no enricher produces an empty
         // artifact set — nothing is stored and the detection carries no
         // intermediates reference.
@@ -392,8 +392,8 @@ impl DetectionWorker {
         {
             Ok(staged) => staged,
             Err(err) => {
-                // The audit object is already written and has no blob row yet.
-                self.writer.discard_staged(&[&audit_blob]).await;
+                // The report object is already written and has no blob row yet.
+                self.writer.discard_staged(&[&report_blob]).await;
                 return Err(err);
             }
         };
@@ -406,30 +406,30 @@ impl DetectionWorker {
             Ok(conn) => conn,
             Err(err) => {
                 self.writer
-                    .discard_staged(&staged_outputs(&audit_blob, intermediates_blob.as_ref()))
+                    .discard_staged(&staged_outputs(&report_blob, intermediates_blob.as_ref()))
                     .await;
                 return Err(err.into());
             }
         };
-        // Persist the audit file row and the detection's transition to
+        // Persist the report file row and the detection's transition to
         // `Complete` atomically: a partial failure would otherwise strand an
-        // audit pointer on a detection still marked `Executing`. The finalize is
+        // report pointer on a detection still marked `Executing`. The finalize is
         // fenced on our claim; if it went stale (another worker re-claimed the
         // detection past the lease), the whole transaction rolls back so we do
-        // not stamp over the new owner's work or leak audit rows for a detection
+        // not stamp over the new owner's work or leak report rows for a detection
         // we lost.
         // Kept to reclaim the staged objects if the transaction does not commit:
         // on rollback their `workspace_blobs` rows never land, so the blob-driven
         // reaper could never find the objects otherwise.
-        let staged_audit = audit_blob.clone();
+        let staged_report = report_blob.clone();
         let staged_intermediates = intermediates_blob.clone();
         let detection_id = detection.id;
         let finalized = conn
             .transaction(async |conn| {
-                // The base analysis is a blob-ref on the detection: resolving
+                // The report is a blob-ref on the detection: resolving
                 // (sharing or inserting) its blob records the detection's reference,
-                // and `audit_blob_id` is set on the detection at finalize below.
-                let audit_resolved = conn.find_or_create_blob(audit_blob.blob).await?;
+                // and `report_blob_id` is set on the detection at finalize below.
+                let report_resolved = conn.find_or_create_blob(report_blob.blob).await?;
                 // Pin the exact policy versions this analysis consumed, so the
                 // detection is reproducible against them regardless of later edits.
                 conn.record_detection_policy_versions(detection_id, &policy_version_ids)
@@ -450,8 +450,8 @@ impl DetectionWorker {
                         UpdateWorkspaceDetection {
                             intermediate_blob_id: Some(intermediate_blob_id),
                             intermediate_expires_at: Some(intermediate_expires_at),
-                            audit_blob_id: Some(Some(audit_resolved.id)),
-                            audit_expires_at: Some(Some(audit_blob.expires_at.into())),
+                            report_blob_id: Some(Some(report_resolved.id)),
+                            report_expires_at: Some(Some(report_blob.expires_at.into())),
                             base_finding_count: Some(Some(finding_count)),
                             finding_count: Some(Some(finding_count)),
                             ..Default::default()
@@ -468,17 +468,17 @@ impl DetectionWorker {
                 // The resolved storage paths, so an object staged for content that
                 // deduplicated onto an existing blob can be reclaimed after commit.
                 let intermediate_path = resolved_blob.map(|blob| blob.storage_path);
-                Ok::<_, PgError>((audit_resolved.storage_path, intermediate_path))
+                Ok::<_, PgError>((report_resolved.storage_path, intermediate_path))
             })
             .await;
 
         match finalized {
-            Ok((audit_path, intermediate_path)) => {
-                // A base audit or intermediate whose content deduplicated onto an
+            Ok((report_path, intermediate_path)) => {
+                // A report or intermediate whose content deduplicated onto an
                 // existing blob is pointed at that blob's stored object, orphaning
                 // the object staged for it. Reclaim the redundant staged objects.
-                if audit_path != staged_audit.blob.storage_path {
-                    self.writer.discard_staged(&[&staged_audit]).await;
+                if report_path != staged_report.blob.storage_path {
+                    self.writer.discard_staged(&[&staged_report]).await;
                 }
                 if let Some(staged) = &staged_intermediates
                     && intermediate_path.as_deref() != Some(staged.blob.storage_path.as_str())
@@ -489,7 +489,7 @@ impl DetectionWorker {
             Err(PgError::Query(DieselError::RollbackTransaction)) => {
                 self.writer
                     .discard_staged(&staged_outputs(
-                        &staged_audit,
+                        &staged_report,
                         staged_intermediates.as_ref(),
                     ))
                     .await;
@@ -501,7 +501,7 @@ impl DetectionWorker {
                 // reclaim their objects before surfacing the failure.
                 self.writer
                     .discard_staged(&staged_outputs(
-                        &staged_audit,
+                        &staged_report,
                         staged_intermediates.as_ref(),
                     ))
                     .await;
@@ -526,13 +526,13 @@ fn raster_mode_of(settings: &WorkspaceSettings) -> RasterMode {
     }
 }
 
-/// The objects a detection staged: its audit, and its intermediates when the
+/// The objects a detection staged: its report, and its intermediates when the
 /// analysis produced any.
 fn staged_outputs<'a>(
-    audit: &'a StagedBlob,
+    report: &'a StagedBlob,
     intermediates: Option<&'a StagedBlob>,
 ) -> Vec<&'a StagedBlob> {
-    iter::once(audit).chain(intermediates).collect()
+    iter::once(report).chain(intermediates).collect()
 }
 
 /// Builds the [`RequestContext`] for one detect run.
@@ -541,7 +541,7 @@ fn staged_outputs<'a>(
 /// deployment's NER/LLM lineups always run). The document context is the detect
 /// request's own. `raster_mode` is the workspace's page-rasterisation policy (always
 /// render vs. auto), carried in the codec params since it is server-derived, not
-/// caller-set. The engine records the context and codec params on the audit so
+/// caller-set. The engine records the context and codec params on the report so
 /// redaction re-decodes and re-compiles against exactly what detection used.
 /// Deduplication and calibration are engine-owned defaults; the label catalog is
 /// derived from the run's policies at detect time. No key is set: the keyed

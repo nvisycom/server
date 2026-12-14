@@ -14,11 +14,11 @@ use serde::Serialize;
 
 use crate::service::CertificateReference;
 
-/// A redaction's review audit, with the accounts its reviewer events name.
-pub struct ReviewAudit {
+/// A redaction's applied report, with the accounts its reviewer events name.
+pub struct RedactionReport {
     /// The applied report of what the redaction redacted.
     pub report: AppliedReport,
-    /// The accounts the audit's reviewer events name, sorted by id.
+    /// The accounts the applied report's reviewer events name, sorted by id.
     pub accounts: Vec<AccountRefRow>,
 }
 

@@ -3,7 +3,7 @@
 //! A document is the human-facing file: an uploaded/imported original, or a
 //! redacted output. Its bytes live in a [`Blob`]; the document row carries the
 //! human-facing metadata (name, kind, creator) and the soft-delete lifecycle.
-//! Machine byproducts (audits, intermediates) are not documents — they reference
+//! Machine byproducts (reports, intermediates) are not documents — they reference
 //! blobs from their own tables.
 //!
 //! [`Blob`]: crate::model::Blob

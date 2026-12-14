@@ -176,7 +176,7 @@ authz_permissions! {
     UpdateDocuments => Permission::UpdateDocuments,
     DownloadOriginalDocuments => Permission::DownloadOriginalDocuments,
     DownloadRedactedDocuments => Permission::DownloadRedactedDocuments,
-    DownloadAudit => Permission::DownloadAudit,
+    DownloadReports => Permission::DownloadReports,
     DeleteDocuments => Permission::DeleteDocuments,
     ViewDetections => Permission::ViewDetections,
     RunDetections => Permission::RunDetections,

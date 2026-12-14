@@ -41,8 +41,8 @@ pub(crate) use crate::service::auth::{OidcStateBucket, ReauthProofBucket};
 pub use crate::service::avatar::{
     AVATAR_CONTENT_TYPE, AvatarOwner, AvatarService, MAX_AVATAR_UPLOAD_BYTES,
 };
-pub(crate) use crate::service::blob::delete_object;
 pub use crate::service::blob::{ArtifactReader, ArtifactWriter, StagedBlob};
+pub(crate) use crate::service::blob::{delete_object, recorded_digest};
 pub use crate::service::console::ConsoleConfig;
 pub use crate::service::crypto::{CryptoConfig, CryptoService};
 pub(crate) use crate::service::crypto::{CryptoError, HashingReader, LimitedReader, Measurements};
