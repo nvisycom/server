@@ -1,5 +1,5 @@
 -- Redactions: one redact pass over a detection's analysis. A detection can be
--- redacted many times, so each redaction is its own row owning the review audit
+-- redacted many times, so each redaction is its own row owning the applied report
 -- it applied and the redacted document it produced.
 
 -- A random certificate number no redaction holds yet: eight digits, so a
@@ -41,21 +41,21 @@ CREATE TABLE workspace_redactions (
     -- "gone" at read time).
     output_document_id  UUID                DEFAULT NULL REFERENCES workspace_documents (id) ON DELETE SET NULL,
 
-    -- The review audit: the engine's findings set after the reviewer's edits were
+    -- The applied report: the engine's findings set after the reviewer's edits were
     -- applied and the per-entity redaction outcome recorded, stored as bytes in a
     -- blob. NULL once the bytes are reclaimed on retention (the redaction row — a
-    -- ledger record — is kept). Served as the redaction's review view.
-    review_audit_blob_id UUID               DEFAULT NULL REFERENCES workspace_blobs (id) ON DELETE SET NULL,
-    -- When the review audit's bytes are released, from the audit-logs retention.
+    -- ledger record — is kept). Served as the redaction's report.
+    applied_report_blob_id UUID             DEFAULT NULL REFERENCES workspace_blobs (id) ON DELETE SET NULL,
+    -- When the applied report's bytes are released, from the reports retention.
     -- Kept on the referrer, not the blob: identical bytes share a blob across
     -- referrers with different retention.
-    review_audit_expires_at TIMESTAMPTZ     DEFAULT NULL,
+    applied_report_expires_at TIMESTAMPTZ   DEFAULT NULL,
 
     -- The certificate: what the redaction withheld and why, the files it read and
     -- wrote, and the policies it ran under, stored as bytes in a blob. NULL once
-    -- the bytes are reclaimed on retention, like the review audit it vouches for.
+    -- the bytes are reclaimed on retention, like the applied report it vouches for.
     certificate_blob_id UUID                DEFAULT NULL REFERENCES workspace_blobs (id) ON DELETE SET NULL,
-    -- When the certificate's bytes are released, from the audit-logs retention.
+    -- When the certificate's bytes are released, from the reports retention.
     certificate_expires_at TIMESTAMPTZ      DEFAULT NULL,
     -- The certificate's public number, its reference read as `CERT-<number>`:
     -- what a reader who holds only the PDF looks the certificate up by.
@@ -84,16 +84,16 @@ CREATE INDEX workspace_redactions_account_idx
     ON workspace_redactions (account_id, created_at DESC)
     WHERE deleted_at IS NULL;
 
--- Back the review-audit blob reference, walked by the retention sweep that
--- reclaims the review bytes and nulls this pointer.
-CREATE INDEX workspace_redactions_review_audit_blob_idx
-    ON workspace_redactions (review_audit_blob_id)
-    WHERE review_audit_blob_id IS NOT NULL;
+-- Back the applied report blob reference, walked by the retention sweep that
+-- reclaims the applied report bytes and nulls this pointer.
+CREATE INDEX workspace_redactions_applied_report_blob_idx
+    ON workspace_redactions (applied_report_blob_id)
+    WHERE applied_report_blob_id IS NOT NULL;
 
--- The reaper's walk for redactions whose review-audit retention has passed.
-CREATE INDEX workspace_redactions_review_audit_expiry_idx
-    ON workspace_redactions (review_audit_expires_at)
-    WHERE review_audit_blob_id IS NOT NULL;
+-- The reaper's walk for redactions whose applied report retention has passed.
+CREATE INDEX workspace_redactions_applied_report_expiry_idx
+    ON workspace_redactions (applied_report_expires_at)
+    WHERE applied_report_blob_id IS NOT NULL;
 
 -- Back the certificate blob reference, walked by the retention sweep that
 -- reclaims the certificate bytes and nulls this pointer.
@@ -106,15 +106,15 @@ CREATE INDEX workspace_redactions_certificate_expiry_idx
     ON workspace_redactions (certificate_expires_at)
     WHERE certificate_blob_id IS NOT NULL;
 
-COMMENT ON TABLE workspace_redactions IS 'Redactions: one redact pass over a detection, with its own reviewer edits, review audit, certificate, and output.';
+COMMENT ON TABLE workspace_redactions IS 'Redactions: one redact pass over a detection, with its own reviewer edits, applied report, certificate, and output.';
 COMMENT ON COLUMN workspace_redactions.id IS 'Unique redaction identifier';
 COMMENT ON COLUMN workspace_redactions.detection_id IS 'Detection this redaction was produced from';
 COMMENT ON COLUMN workspace_redactions.account_id IS 'Account that requested the redaction';
 COMMENT ON COLUMN workspace_redactions.output_document_id IS 'Redacted document this redaction produced';
-COMMENT ON COLUMN workspace_redactions.review_audit_blob_id IS 'Review analysis (findings after reviewer edits) blob; NULL once the bytes are reclaimed on retention (the row is kept)';
-COMMENT ON COLUMN workspace_redactions.review_audit_expires_at IS 'When the review analysis bytes are released (audit-logs retention)';
+COMMENT ON COLUMN workspace_redactions.applied_report_blob_id IS 'Applied report (findings after reviewer edits, with each redaction outcome) blob; NULL once the bytes are reclaimed on retention (the row is kept)';
+COMMENT ON COLUMN workspace_redactions.applied_report_expires_at IS 'When the applied report bytes are released (reports retention)';
 COMMENT ON COLUMN workspace_redactions.certificate_blob_id IS 'Redaction certificate blob; NULL once the bytes are reclaimed on retention (the row is kept)';
-COMMENT ON COLUMN workspace_redactions.certificate_expires_at IS 'When the certificate bytes are released (audit-logs retention)';
+COMMENT ON COLUMN workspace_redactions.certificate_expires_at IS 'When the certificate bytes are released (reports retention)';
 COMMENT ON COLUMN workspace_redactions.certificate_number IS 'Public certificate number, referenced as CERT-<number>; random, eight digits, unique';
 COMMENT ON COLUMN workspace_redactions.created_at IS 'When the redaction was created';
 COMMENT ON COLUMN workspace_redactions.deleted_at IS 'Soft-deletion timestamp; NULL means live. The row is kept as a ledger record; only its blob bytes are reclaimed';

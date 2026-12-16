@@ -1,8 +1,8 @@
 //! Read side of the pipeline-run blob store: loading a run's staged outputs.
 
-use elide_runtime::Audit;
+use elide_runtime::PendingReport;
 use elide_runtime::certificate::DocumentCertificate;
-use elide_runtime::elide::audit::AuditHash;
+use elide_runtime::elide::audit::AuditDigest;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use elide_runtime::elide::schema::{Schema, Stored};
 use elide_runtime::file::Document;
@@ -10,14 +10,14 @@ use jiff::Timestamp;
 use nvisy_postgres::model::{Blob, WorkspaceDetection, WorkspaceDocument, WorkspaceRedaction};
 use nvisy_postgres::query::WorkspaceBlobRepository;
 use nvisy_postgres::{JiffTimestamp, PgConn};
-use nvisy_s3::{AuditKey, DocumentKey, IntermediateKey, ObjectKey};
+use nvisy_s3::{DocumentKey, IntermediateKey, ObjectKey, ReportKey};
 use uuid::Uuid;
 
 use crate::response::{ErrorKind, Result};
 use crate::service::{CryptoService, Infra};
 
 /// Loads a pipeline run's staged outputs from the first-party blob store: reads
-/// and decrypts analyses, review audits, certificates and enrichment
+/// and decrypts analyses, applied reports, certificates and enrichment
 /// intermediates, decodes them, and checks each that records a digest against
 /// it. Its write counterpart is [`ArtifactWriter`].
 ///
@@ -39,58 +39,62 @@ impl ArtifactReader {
         Self { infra, crypto }
     }
 
-    /// Resolves the blob holding a detection's analysis (its base audit).
+    /// Resolves the blob holding a detection's analysis (its report).
     ///
-    /// The connection-bound step of loading an analysis; pair with [`load_audit`]
+    /// The connection-bound step of loading an analysis; pair with [`load_report`]
     /// to release the connection before the object-store round-trip. A detection
-    /// with no base audit yet (409) and one whose audit blob has been reclaimed
+    /// with no report yet (409) and one whose report blob has been reclaimed
     /// (404) map to distinct responses.
     ///
-    /// [`load_audit`]: Self::load_audit
+    /// [`load_report`]: Self::load_report
     ///
     /// # Errors
     ///
-    /// - `Conflict` if the detection has no base audit yet.
-    /// - `NotFound` if the audit's blob has been reclaimed.
+    /// - `Conflict` if the detection has no report yet.
+    /// - `NotFound` if the report's blob has been reclaimed.
     /// - A database error if either lookup fails.
-    pub async fn resolve_audit_blob(
+    pub async fn resolve_report_blob(
         &self,
         conn: &mut PgConn,
         detection: &WorkspaceDetection,
     ) -> Result<Blob> {
-        // The base analysis is the detection's `audit_blob_id`. A NULL pointer is
+        // The report is the detection's `report_blob_id`. A NULL pointer is
         // two distinct cases the status disambiguates: on a completed detection the
         // bytes were reclaimed on retention (404), otherwise the analysis has not
         // been produced yet (409).
-        if detection.audit_blob_id.is_none() && !detection.status.is_complete() {
+        if detection.report_blob_id.is_none() && !detection.status.is_complete() {
             return Err(ErrorKind::Conflict.with_message("Detection has no analysis yet"));
         }
         blob_or_gone(
             conn,
-            detection.audit_blob_id,
-            detection.audit_expires_at,
+            detection.report_blob_id,
+            detection.report_expires_at,
             "The analysis for this detection has been deleted",
         )
         .await
     }
 
-    /// Loads and decodes an analysis from its already-resolved audit blob. Holds
+    /// Loads and decodes an analysis from its already-resolved report blob. Holds
     /// no database connection: only object-store I/O and decryption, so a caller
     /// can run it after releasing its connection.
     ///
-    /// The audit is read through the built-in [`Schema`], which maps each entity
+    /// The report is read through the built-in [`Schema`], which maps each entity
     /// group's modality name back to its built-in type and checks the decoded
-    /// audit against the digest recorded on the blob when it was written.
+    /// report against the digest recorded on the blob when it was written.
     ///
     /// # Errors
     ///
-    /// - `InternalServerError` if the blob's storage path is not a valid audit
+    /// - `InternalServerError` if the blob's storage path is not a valid report
     ///   key, if the blob has no valid recorded digest, if the object is missing
     ///   from storage, if reading its bytes fails, if decrypting them fails, or if
-    ///   the audit cannot be decoded or does not match its digest.
+    ///   the report cannot be decoded or does not match its digest.
     /// - A storage error if the object store rejects the read.
-    pub async fn load_audit(&self, workspace_id: Uuid, audit_blob: &Blob) -> Result<Audit> {
-        self.load_stored::<AuditKey, _>(workspace_id, audit_blob, "audit")
+    pub async fn load_report(
+        &self,
+        workspace_id: Uuid,
+        report_blob: &Blob,
+    ) -> Result<PendingReport> {
+        self.load_stored::<ReportKey, _>(workspace_id, report_blob, "report")
             .await
     }
 
@@ -147,7 +151,7 @@ impl ArtifactReader {
             .await
     }
 
-    /// Loads and decodes a redaction's review audit from its already-resolved
+    /// Loads and decodes a redaction's applied report from its already-resolved
     /// blob: the [`AppliedReport`], the record of what the redaction redacted.
     /// Holds no database connection: only object-store I/O and decryption.
     ///
@@ -157,43 +161,43 @@ impl ArtifactReader {
     ///
     /// # Errors
     ///
-    /// - `InternalServerError` if the blob's storage path is not a valid audit
+    /// - `InternalServerError` if the blob's storage path is not a valid report
     ///   key, if the blob has no valid recorded digest, if the object is missing
     ///   from storage, if reading its bytes fails, if decrypting them fails, or if
     ///   the report cannot be decoded or does not match its digest.
     /// - A storage error if the object store rejects the read.
-    pub async fn load_review(
+    pub async fn load_applied_report(
         &self,
         workspace_id: Uuid,
-        review_blob: &Blob,
+        applied_report_blob: &Blob,
     ) -> Result<AppliedReport> {
-        self.load_stored::<AuditKey, _>(workspace_id, review_blob, "review audit")
+        self.load_stored::<ReportKey, _>(workspace_id, applied_report_blob, "applied report")
             .await
     }
 
-    /// Resolves the blob holding a redaction's review audit.
+    /// Resolves the blob holding a redaction's applied report.
     ///
-    /// The connection-bound step of loading a review audit; pair with
-    /// [`load_review`] to release the connection before the object-store
-    /// round-trip. A redaction always produces a review audit, so a NULL pointer
+    /// The connection-bound step of loading an applied report; pair with
+    /// [`load_applied_report`] to release the connection before the object-store
+    /// round-trip. A redaction always produces an applied report, so a NULL pointer
     /// means its blob has since been reclaimed (404).
     ///
-    /// [`load_review`]: Self::load_review
+    /// [`load_applied_report`]: Self::load_applied_report
     ///
     /// # Errors
     ///
-    /// - `NotFound` if the review audit's blob has been reclaimed.
+    /// - `NotFound` if the applied report's blob has been reclaimed.
     /// - A database error if the lookup fails.
-    pub async fn resolve_review_blob(
+    pub async fn resolve_applied_report_blob(
         &self,
         conn: &mut PgConn,
         redaction: &WorkspaceRedaction,
     ) -> Result<Blob> {
         blob_or_gone(
             conn,
-            redaction.review_audit_blob_id,
-            redaction.review_audit_expires_at,
-            "The review audit for this redaction has been deleted",
+            redaction.applied_report_blob_id,
+            redaction.applied_report_expires_at,
+            "The applied report for this redaction has been deleted",
         )
         .await
     }
@@ -232,7 +236,7 @@ impl ArtifactReader {
     ///
     /// - `NotFound` if the object is missing from storage (its bytes were purged
     ///   after the blob was looked up).
-    /// - `InternalServerError` if the blob's storage path is not a valid audit
+    /// - `InternalServerError` if the blob's storage path is not a valid report
     ///   key, if reading its bytes fails, if decrypting them fails, or if the
     ///   certificate cannot be decoded.
     /// - A storage error if the object store rejects the read.
@@ -242,7 +246,11 @@ impl ArtifactReader {
         certificate_blob: &Blob,
     ) -> Result<DocumentCertificate> {
         let plaintext = self
-            .read_decrypted::<AuditKey>(workspace_id, &certificate_blob.storage_path, "certificate")
+            .read_decrypted::<ReportKey>(
+                workspace_id,
+                &certificate_blob.storage_path,
+                "certificate",
+            )
             .await?
             .ok_or_else(|| {
                 ErrorKind::NotFound.with_message("The certificate is missing from storage")
@@ -261,7 +269,7 @@ impl ArtifactReader {
     /// from the document's `file_extension` (the trusted, `NOT NULL` column the
     /// codec dispatches on — the filename may lie about the type). The name is the
     /// engine's identity for the document: it roots every part path and is how
-    /// `anonymize` matches an audit back to its document, so redaction would
+    /// `anonymize` matches a report back to its document, so redaction would
     /// silently no-op if it differed between passes. Both detect and redact build
     /// from the same document through here, so the name is identical by
     /// construction.
@@ -353,7 +361,7 @@ impl ArtifactReader {
 /// bytes pass retention the referrer's pointer is nulled (the row is kept), so
 /// an absent pointer and an absent blob row are the same "gone" outcome. A
 /// referrer past `expires_at` is gone already, before the reaper clears its
-/// pointer. Shared by the audit, intermediate, review and certificate
+/// pointer. Shared by the report, intermediate, applied report and certificate
 /// resolvers, which differ only in their columns and message.
 async fn blob_or_gone(
     conn: &mut PgConn,
@@ -369,13 +377,13 @@ async fn blob_or_gone(
     conn.find_blob_by_id(blob_id).await?.ok_or_else(gone)
 }
 
-/// The engine digest recorded on an audit, review or intermediates blob when it
+/// The engine digest recorded on a report, applied report or intermediates blob when it
 /// was written, which the decoded content must match.
 ///
 /// # Errors
 ///
 /// `InternalServerError` if the blob has no digest or it is not a valid one.
-fn recorded_digest(blob: &Blob) -> Result<AuditHash> {
+pub(crate) fn recorded_digest(blob: &Blob) -> Result<AuditDigest> {
     let digest = blob.audit_digest.as_deref().ok_or_else(|| {
         ErrorKind::InternalServerError.with_message("Stored analysis has no recorded digest")
     })?;
@@ -384,7 +392,7 @@ fn recorded_digest(blob: &Blob) -> Result<AuditHash> {
             .with_message("Stored analysis has an invalid recorded digest")
             .with_context(format!("expected 32 bytes, found {}", digest.len()))
     })?;
-    Ok(AuditHash::from_bytes(bytes))
+    Ok(AuditDigest::from_bytes(bytes))
 }
 
 #[cfg(test)]

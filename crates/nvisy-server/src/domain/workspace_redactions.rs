@@ -28,7 +28,7 @@ use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
 use crate::domain::output::{
-    CertificateAction, CertificatePdf, CertificateProof, RedactionCertificate, ReviewAudit,
+    CertificateAction, CertificatePdf, CertificateProof, RedactionCertificate, RedactionReport,
 };
 use crate::domain::{WorkspaceDetectionService, detection_decisions};
 use crate::response::{Error, ErrorKind, Resource, Result};
@@ -60,8 +60,8 @@ struct RedactInputs {
     document: WorkspaceDocument,
     /// The input document's backing blob (for its extension and byte access).
     source_blob: Blob,
-    /// The base analysis's backing blob, loaded to seed the working audit.
-    audit_blob: Blob,
+    /// The report's backing blob, loaded to seed the working copy.
+    report_blob: Blob,
     policies: Vec<Policy>,
 }
 
@@ -71,8 +71,8 @@ struct Staged {
     output: StagedBlob,
     /// The redacted document's display name.
     output_name: String,
-    /// The review audit.
-    review: StagedBlob,
+    /// The applied report.
+    applied_report: StagedBlob,
     /// The certificate.
     certificate: StagedBlob,
 }
@@ -98,7 +98,7 @@ impl WorkspaceRedactionService {
 
     /// Redacts a detection: applies its pinned policies to its stored analysis,
     /// with the detection's reviewer decisions layered on first, each under the
-    /// reviewer who set it, and commits the redacted document, the review audit,
+    /// reviewer who set it, and commits the redacted document, the applied report,
     /// the certificate, and the redaction row together. A detection can be
     /// redacted more than once.
     ///
@@ -133,7 +133,7 @@ impl WorkspaceRedactionService {
 
     /// Redaction phase 1: resolves the detection, its pinned policies, its source
     /// document, and the blobs to read, releasing the connection before the slow
-    /// work. Only the audit blob is resolved here; its bytes load in phase 2.
+    /// work. Only the report blob is resolved here; its bytes load in phase 2.
     async fn preflight(&self, workspace_id: Uuid, detection_id: Uuid) -> Result<RedactInputs> {
         let detection = self.detections.find(workspace_id, detection_id).await?;
         // A detection can only be redacted once its analysis is complete.
@@ -141,7 +141,7 @@ impl WorkspaceRedactionService {
             return Err(ErrorKind::Conflict.with_message("Detection is not ready to redact"));
         }
 
-        // Redaction derives from this detection's base audit, so it re-redacts with
+        // Redaction derives from this detection's report, so it re-redacts with
         // the exact policy versions the detection pinned when it ran, not the
         // policies' current versions. Resolved through the service (which manages its
         // own connection) before the pre-flight `conn` is acquired, so the two
@@ -164,12 +164,12 @@ impl WorkspaceRedactionService {
             .await?
             .ok_or_else(Error::document_content_gone)?;
 
-        // The detection's base analysis blob, loaded to seed the working audit:
-        // a 404 once reclaimed or past its retention, as the analysis endpoint
-        // answers.
-        let audit_blob = self
+        // The detection's report blob, loaded to seed the working copy:
+        // a 404 once reclaimed or past its retention, as the report endpoints
+        // answer.
+        let report_blob = self
             .reader
-            .resolve_audit_blob(&mut conn, &detection)
+            .resolve_report_blob(&mut conn, &detection)
             .await?;
         let edits = detection_decisions::decode(
             conn.list_detection_edits(detection.id)
@@ -182,7 +182,7 @@ impl WorkspaceRedactionService {
             edits,
             document,
             source_blob,
-            audit_blob,
+            report_blob,
             policies,
         })
     }
@@ -197,15 +197,15 @@ impl WorkspaceRedactionService {
         redacted_by: Uuid,
         key: Option<KeyConfig>,
     ) -> Result<Staged> {
-        // The stored detection analysis is loaded into a working audit and never
+        // The stored detection analysis is loaded into a working copy and never
         // mutated on disk: reviewer edits land on this copy, which the redaction
         // consumes, leaving the detection analysis immutable and re-redactable.
         let mut reviewed = self
             .reader
-            .load_audit(workspace.id, &inputs.audit_blob)
+            .load_report(workspace.id, &inputs.report_blob)
             .await?;
 
-        // Layer the detection's reviewer decisions onto the working audit's report
+        // Layer the detection's reviewer decisions onto the working copy's report
         // before redaction, each under the reviewer who set it, so every audit event
         // names the person who made that decision. The decisions persist on the
         // detection (not per request), so they survive between redactions. They are
@@ -229,10 +229,10 @@ impl WorkspaceRedactionService {
 
         // The keyed operators (HMAC, encrypt) run with the caller's key; a policy
         // using one without a key fails here as a 400. The codec params and document
-        // context are read back from the audit, recorded at detect time, and the
+        // context are read back from the report, recorded at detect time, and the
         // redacting account is named as who ran it. The applied report it returns,
         // the record of what was redacted, is persisted as the redaction's review
-        // audit, and the certificate it issues beside it.
+        // report, and the certificate it issues beside it.
         let redacted_by = redacted_by.to_string();
         let request = AnonymizeRequest {
             policies: &inputs.policies,
@@ -241,7 +241,7 @@ impl WorkspaceRedactionService {
         };
         let anonymized = self.engine.anonymize(document, reviewed, &request).await?;
 
-        // Stage the produced objects (redacted document, review audit, certificate)
+        // Stage the produced objects (redacted document, applied report, certificate)
         // outside the transaction — object writes are not transactional — then
         // commit their blobs, document, and redaction rows together. On rollback the staged objects
         // are reclaimed so no orphaned bytes accrue. Retention comes from the
@@ -266,11 +266,11 @@ impl WorkspaceRedactionService {
             .await?;
         // Each object staged after the output would strand the ones before it on
         // failure (no blob to reclaim them), so a failure discards those first.
-        let staged_review = self
+        let staged_applied_report = self
             .writer
             .stage_after(
                 &[&staged_output],
-                self.writer.stage_review(
+                self.writer.stage_applied_report(
                     inputs.detection.workspace_id,
                     retention_override.as_ref(),
                     &retention,
@@ -281,7 +281,7 @@ impl WorkspaceRedactionService {
         let staged_certificate = self
             .writer
             .stage_after(
-                &[&staged_output, &staged_review],
+                &[&staged_output, &staged_applied_report],
                 self.writer.stage_certificate(
                     inputs.detection.workspace_id,
                     retention_override.as_ref(),
@@ -293,12 +293,12 @@ impl WorkspaceRedactionService {
         Ok(Staged {
             output: staged_output,
             output_name,
-            review: staged_review,
+            applied_report: staged_applied_report,
             certificate: staged_certificate,
         })
     }
 
-    /// Redaction phase 3: commits the output document, the review audit and
+    /// Redaction phase 3: commits the output document, the applied report and
     /// certificate blobs, and the redaction row together, reclaiming the staged
     /// objects on failure and any staged object whose content deduplicated onto
     /// an existing blob.
@@ -316,7 +316,7 @@ impl WorkspaceRedactionService {
             Ok(conn) => conn,
             Err(err) => {
                 self.writer
-                    .discard_staged(&[&staged.output, &staged.review, &staged.certificate])
+                    .discard_staged(&[&staged.output, &staged.applied_report, &staged.certificate])
                     .await;
                 return Err(err.into());
             }
@@ -343,8 +343,10 @@ impl WorkspaceRedactionService {
                     .await?;
                 // The review analysis is a blob-ref on the redaction: resolve (share or
                 // insert) its blob to record the reference, then point the redaction at
-                // it via `review_audit_blob_id`.
-                let review_resolved = conn.find_or_create_blob(staged.review.blob.clone()).await?;
+                // it via `applied_report_blob_id`.
+                let applied_report_resolved = conn
+                    .find_or_create_blob(staged.applied_report.blob.clone())
+                    .await?;
                 let certificate_resolved = conn
                     .find_or_create_blob(staged.certificate.blob.clone())
                     .await?;
@@ -353,8 +355,8 @@ impl WorkspaceRedactionService {
                         detection_id: inputs.detection.id,
                         account_id: origin.account_id,
                         output_document_id: Some(output_document.id),
-                        review_audit_blob_id: Some(review_resolved.id),
-                        review_audit_expires_at: Some(staged.review.expires_at.into()),
+                        applied_report_blob_id: Some(applied_report_resolved.id),
+                        applied_report_expires_at: Some(staged.applied_report.expires_at.into()),
                         certificate_blob_id: Some(certificate_resolved.id),
                         certificate_expires_at: Some(staged.certificate.expires_at.into()),
                     })
@@ -383,20 +385,25 @@ impl WorkspaceRedactionService {
                         .map(|blob| blob.storage_path),
                     None => None,
                 };
-                let review_path = review_resolved.storage_path;
+                let applied_report_path = applied_report_resolved.storage_path;
                 let certificate_path = certificate_resolved.storage_path;
-                Ok::<_, Error>((redaction, output_path, review_path, certificate_path))
+                Ok::<_, Error>((
+                    redaction,
+                    output_path,
+                    applied_report_path,
+                    certificate_path,
+                ))
             })
             .await;
 
-        let (redaction, output_path, review_path, certificate_path) = match redaction {
+        let (redaction, output_path, applied_report_path, certificate_path) = match redaction {
             Ok(committed) => committed,
             Err(err) => {
                 // The rows rolled back, so their staged objects are orphans: reclaim
                 // them all (best effort — a failure only leaves them for a later
                 // sweep).
                 self.writer
-                    .discard_staged(&[&staged.output, &staged.review, &staged.certificate])
+                    .discard_staged(&[&staged.output, &staged.applied_report, &staged.certificate])
                     .await;
                 return Err(err);
             }
@@ -407,7 +414,7 @@ impl WorkspaceRedactionService {
         // redundant staged object; best effort, a failure only defers it to a sweep.
         let redundant: Vec<&StagedBlob> = [
             (output_path.as_deref(), &staged.output),
-            (Some(review_path.as_str()), &staged.review),
+            (Some(applied_report_path.as_str()), &staged.applied_report),
             (Some(certificate_path.as_str()), &staged.certificate),
         ]
         .into_iter()
@@ -462,7 +469,7 @@ impl WorkspaceRedactionService {
             .await?)
     }
 
-    /// Loads a redaction's review audit: the applied report of what it redacted,
+    /// Loads a redaction's applied report: what it redacted,
     /// each entity's trail running from detection through the reviewer decisions
     /// to its redaction, with the accounts its reviewer events name. The connection is released
     /// before the object-store load.
@@ -470,28 +477,31 @@ impl WorkspaceRedactionService {
     /// # Errors
     ///
     /// - `NotFound` if the redaction does not exist in the workspace, or its
-    ///   review audit has been reclaimed.
-    /// - A storage, crypto, or engine error if loading the audit fails.
+    ///   applied report has been reclaimed.
+    /// - A storage, crypto, or engine error if loading the report fails.
     /// - A database error if a connection or a query fails.
-    pub async fn review_audit(
+    pub async fn applied_report(
         &self,
         workspace_id: Uuid,
         redaction_id: Uuid,
-    ) -> Result<ReviewAudit> {
-        let review_blob = {
+    ) -> Result<RedactionReport> {
+        let applied_report_blob = {
             let mut conn = self.postgres.get_connection().await?;
             let redaction = find_redaction(&mut conn, workspace_id, redaction_id).await?;
             self.reader
-                .resolve_review_blob(&mut conn, &redaction)
+                .resolve_applied_report_blob(&mut conn, &redaction)
                 .await?
         };
-        let report = self.reader.load_review(workspace_id, &review_blob).await?;
+        let report = self
+            .reader
+            .load_applied_report(workspace_id, &applied_report_blob)
+            .await?;
         let reviewers = detection_decisions::reviewers(report.parts());
         let accounts = {
             let mut conn = self.postgres.get_connection().await?;
             conn.find_account_refs(&reviewers).await?
         };
-        Ok(ReviewAudit { report, accounts })
+        Ok(RedactionReport { report, accounts })
     }
 
     /// Loads a redaction's certificate, with its status, its activity, and the

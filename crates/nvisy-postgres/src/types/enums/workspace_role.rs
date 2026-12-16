@@ -19,7 +19,7 @@ db_enum! {
         /// Can edit content and download original files, but cannot manage members
         /// or workspace settings.
         Editor = "editor",
-        /// Can review redacted output and audits, but cannot download original
+        /// Can review redacted output and reports, but cannot download original
         /// files.
         Reviewer = "reviewer",
     }

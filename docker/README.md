@@ -17,7 +17,7 @@ JetStream must be enabled with sufficient storage allocation: the default
 configuration uses 1 GB of memory store and 10 GB of file store.
 
 **An S3-compatible object store** for first-party blobs: uploaded files,
-detection audits, redacted output, and avatars. The compose files use
+detection reports, redacted output, and avatars. The compose files use
 [RustFS](https://rustfs.com) (MinIO-compatible, Apache-2.0); AWS S3 or any
 S3-compatible service (MinIO, Cloudflare R2, …) works by pointing `S3_ENDPOINT`
 at it. The configured `S3_BUCKET` must exist before the server starts, so the

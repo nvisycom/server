@@ -1,14 +1,14 @@
 -- Storage split: blobs (raw bytes) and workspace_documents (human-facing files).
 --
 -- A blob is content-addressed, shared, and ref-counted: identical bytes are
--- stored once and referenced by every document, audit, or intermediate that
+-- stored once and referenced by every document, report, or intermediate that
 -- needs them. The reaper reclaims a blob as soon as nothing references it
 -- (ref_count = 0). Retention is enforced on the referrers: each releases its
 -- reference when its own window passes (or when it is deleted).
 --
 -- A document is a human-facing file — an original the user uploaded or a redacted
--- output — pointing at its blob. Machine byproducts (detection audits, review
--- audits, enrichment intermediates) are not documents; they reference blobs
+-- output — pointing at its blob. Machine byproducts (detection reports, applied
+-- reports, enrichment intermediates) are not documents; they reference blobs
 -- directly from their own tables.
 
 -- Raw stored bytes, deduplicated by content within a workspace and ref-counted.
@@ -29,7 +29,7 @@ CREATE TABLE workspace_blobs (
     CONSTRAINT blobs_storage_path_not_empty CHECK (trim(storage_path) <> ''),
     CONSTRAINT blobs_storage_bucket_not_empty CHECK (trim(storage_bucket) <> ''),
 
-    -- The engine's 32-byte BLAKE3 digest of an audit or intermediates blob,
+    -- The engine's 32-byte BLAKE3 digest of a report or intermediates blob,
     -- recorded when the blob is written. Reading the blob back checks its
     -- decoded content against this, so a change to the stored bytes is caught.
     -- NULL for blobs the engine does not read back (documents, avatars).
@@ -73,14 +73,14 @@ CREATE INDEX blobs_pending_reclaim_idx
     ON workspace_blobs (purged_at)
     WHERE purged_at IS NOT NULL AND reclaimed_at IS NULL;
 
-COMMENT ON TABLE workspace_blobs IS 'Content-addressed, ref-counted raw bytes shared across documents, audits, and intermediates; reclaimed once unreferenced.';
+COMMENT ON TABLE workspace_blobs IS 'Content-addressed, ref-counted raw bytes shared across documents, reports, and intermediates; reclaimed once unreferenced.';
 COMMENT ON COLUMN workspace_blobs.id IS 'Unique blob identifier';
 COMMENT ON COLUMN workspace_blobs.workspace_id IS 'Owning workspace (scopes encryption and dedup)';
 COMMENT ON COLUMN workspace_blobs.content_hash IS 'SHA256 content hash';
 COMMENT ON COLUMN workspace_blobs.file_size_bytes IS 'Plaintext size in bytes';
 COMMENT ON COLUMN workspace_blobs.storage_path IS 'Object key in the store';
 COMMENT ON COLUMN workspace_blobs.storage_bucket IS 'Storage bucket/container';
-COMMENT ON COLUMN workspace_blobs.audit_digest IS 'Engine digest (32-byte BLAKE3) an audit or intermediates blob is checked against on read; NULL for other blobs';
+COMMENT ON COLUMN workspace_blobs.audit_digest IS 'Engine digest (32-byte BLAKE3) a report or intermediates blob is checked against on read; NULL for other blobs';
 COMMENT ON COLUMN workspace_blobs.ref_count IS 'Number of live rows referencing this blob; reclaimed at zero';
 COMMENT ON COLUMN workspace_blobs.created_at IS 'Creation timestamp';
 COMMENT ON COLUMN workspace_blobs.purged_at IS 'When the blob was claimed for purge (excluded from dedup); NULL means still live';

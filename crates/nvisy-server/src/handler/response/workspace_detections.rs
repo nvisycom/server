@@ -39,8 +39,8 @@ pub struct WorkspaceDetection {
     pub triggered_by: AccountRef,
     /// Current detection status.
     ///
-    /// The detections are available to fetch from the detection's `analysis`
-    /// endpoint once this reaches `complete`.
+    /// The detection's findings can be listed from its `entities` endpoint once
+    /// this reaches `complete`.
     pub status: DetectionStatus,
     /// Human-readable failure reason, present only when the detection `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,7 +50,7 @@ pub struct WorkspaceDetection {
     /// The policies the analysis ran under, at the versions it ran, by display
     /// name. Empty until the analysis completes.
     pub policies: Vec<WorkspaceDetectionPolicy>,
-    /// The reviewer decisions applied over the base analysis at redact time, one
+    /// The reviewer decisions applied over the report at redact time, one
     /// per entry, each with the reviewer who last set it, oldest first. Together
     /// they are the detection's edits: join every entry's `edit` into one set to
     /// revise and send them back. A retag setting both a label and a location is
@@ -99,7 +99,7 @@ impl From<DetectionPolicy> for WorkspaceDetectionPolicy {
 pub struct WorkspaceDetectionEdit {
     /// The decision, as an edit set holding exactly one edit.
     pub edit: EditSet,
-    /// The reviewer who last set it; the redaction audit names them as its actor.
+    /// The reviewer who last set it; the applied report names them as its actor.
     pub author: AccountRef,
     /// When it was last set.
     pub updated_at: Timestamp,

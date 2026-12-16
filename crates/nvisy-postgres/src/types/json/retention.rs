@@ -31,8 +31,9 @@ pub const MAX_RETENTION_DAYS: u32 = 365;
 pub struct RetentionOverride {
     /// Overrides redacted-document retention when set.
     pub redacted_documents: Option<Retention>,
-    /// Overrides audit-blob retention when set.
-    pub audit_logs: Option<Retention>,
+    /// Overrides retention of detection reports, applied reports and
+    /// certificates when set.
+    pub reports: Option<Retention>,
     /// Overrides enrichment-intermediate retention when set.
     pub intermediates: Option<Retention>,
 }
@@ -44,7 +45,7 @@ impl RetentionOverride {
         match scope {
             RetentionScope::OriginalDocuments => None,
             RetentionScope::RedactedDocuments => self.redacted_documents,
-            RetentionScope::AuditLogs => self.audit_logs,
+            RetentionScope::Reports => self.reports,
             RetentionScope::Intermediates => self.intermediates,
         }
     }
@@ -112,8 +113,8 @@ pub enum RetentionScope {
     OriginalDocuments,
     /// Generated redacted documents.
     RedactedDocuments,
-    /// Engine analysis (audit) blobs.
-    AuditLogs,
+    /// Detection reports, applied reports and certificates.
+    Reports,
     /// Enrichment content extracted from a document (OCR layout, transcript).
     Intermediates,
 }
@@ -130,8 +131,8 @@ pub struct RetentionSettings {
     pub original_documents: Retention,
     /// Retention for generated redacted documents.
     pub redacted_documents: Retention,
-    /// Retention for audit blobs.
-    pub audit_logs: Retention,
+    /// Retention for detection reports, applied reports and certificates.
+    pub reports: Retention,
     /// Retention for enrichment intermediates (OCR layout, transcript).
     pub intermediates: Retention,
 }
@@ -143,7 +144,7 @@ impl RetentionSettings {
         match scope {
             RetentionScope::OriginalDocuments => self.original_documents,
             RetentionScope::RedactedDocuments => self.redacted_documents,
-            RetentionScope::AuditLogs => self.audit_logs,
+            RetentionScope::Reports => self.reports,
             RetentionScope::Intermediates => self.intermediates,
         }
     }
@@ -218,7 +219,7 @@ mod tests {
         // A scope the override leaves unset inherits the workspace value (here the
         // default, which is Ephemeral).
         assert_eq!(
-            workspace.resolve(RetentionScope::AuditLogs, Some(&over)),
+            workspace.resolve(RetentionScope::Reports, Some(&over)),
             Retention::Ephemeral,
         );
     }

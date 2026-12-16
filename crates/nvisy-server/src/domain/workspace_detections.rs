@@ -14,7 +14,8 @@
 
 use std::collections::HashMap;
 
-use elide_runtime::Audit;
+use elide_runtime::PendingReport;
+use elide_runtime::elide::audit::AuditDigest;
 use elide_runtime::elide::report::Artifacts;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::DocumentContext;
@@ -41,7 +42,7 @@ use crate::domain::output::{CreatedDetection, FoundDetection, WithPolicies};
 use crate::domain::workspace_policies::resolve_derived_policy;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
-use crate::service::{ArtifactReader, DetectionQueue, event};
+use crate::service::{ArtifactReader, DetectionQueue, event, recorded_digest};
 use crate::worker::detection::DetectionJob;
 
 /// Tracing target for detection domain operations.
@@ -82,7 +83,7 @@ enum CommitPolicies {
 ///
 /// Holds the Postgres client (acquiring its own connection per call), the detection
 /// queue (to broadcast the initial status and wake the outbox drainer after a create
-/// commits), and the blob reader (to load a detection's base analysis when
+/// commits), and the blob reader (to load a detection's report when
 /// validating reviewer edits against it). Resolved per request from [`ServiceState`].
 ///
 /// [`ServiceState`]: crate::service::ServiceState
@@ -301,25 +302,51 @@ impl WorkspaceDetectionService {
             .ok_or_else(|| Error::not_found(Resource::Detection))
     }
 
-    /// Loads a detection's audit: the analyzed document with every finding.
+    /// Loads a detection's report: the analyzed document with every finding.
     ///
-    /// The audit's blob row is resolved on a connection released before the
+    /// The report's blob row is resolved on a connection released before the
     /// object-store load, so no pooled connection is held across it.
     ///
     /// # Errors
     ///
     /// - `NotFound` if the detection does not exist in the workspace.
-    /// - `Conflict` if the detection has no audit yet.
+    /// - `Conflict` if the detection has no report yet.
     /// - A database, storage, or decoding error if loading it fails.
-    pub async fn audit(&self, workspace_id: Uuid, detection_id: Uuid) -> Result<Audit> {
+    pub async fn report(&self, workspace_id: Uuid, detection_id: Uuid) -> Result<PendingReport> {
         let detection = self.find(workspace_id, detection_id).await?;
         let blob = {
             let mut conn = self.postgres.get_connection().await?;
             self.reader
-                .resolve_audit_blob(&mut conn, &detection)
+                .resolve_report_blob(&mut conn, &detection)
                 .await?
         };
-        self.reader.load_audit(workspace_id, &blob).await
+        self.reader.load_report(workspace_id, &blob).await
+    }
+
+    /// The digest recorded on a detection's report when it was written.
+    ///
+    /// Identifies the analysis without loading it: a stored report never
+    /// changes, so an unchanged digest means an unchanged analysis.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the detection does not exist in the workspace, or its
+    ///   report has been reclaimed.
+    /// - `Conflict` if the detection has no report yet.
+    /// - `InternalServerError` if the report has no valid recorded digest.
+    /// - A database error if a lookup fails.
+    pub async fn report_digest(
+        &self,
+        workspace_id: Uuid,
+        detection_id: Uuid,
+    ) -> Result<AuditDigest> {
+        let detection = self.find(workspace_id, detection_id).await?;
+        let mut conn = self.postgres.get_connection().await?;
+        let blob = self
+            .reader
+            .resolve_report_blob(&mut conn, &detection)
+            .await?;
+        recorded_digest(&blob)
     }
 
     /// Loads a detection's enrichment intermediates (an image's OCR layout, an
@@ -345,7 +372,7 @@ impl WorkspaceDetectionService {
     }
 
     /// Replaces a detection's reviewer edits under an optimistic-concurrency guard:
-    /// the manual corrections layered over the base analysis at redact time.
+    /// the manual corrections layered over the report at redact time.
     /// Passing `None` clears them. `expected_rev` is the `edit_set_rev` the caller
     /// read; the write lands only if it still matches. The edits live on the
     /// detection so they survive between redactions and a solo user keeps their
@@ -354,7 +381,7 @@ impl WorkspaceDetectionService {
     /// The edits are stored one decision each, credited to the reviewer who set
     /// it: a decision this write leaves unchanged keeps its author, and a new or
     /// changed one is credited to `account_id`. Before storing, the edits are
-    /// validated against the detection's base analysis and trial-applied exactly
+    /// validated against the detection's report and trial-applied exactly
     /// as a redaction would apply them, so an invalid set is never persisted to
     /// wedge a later redaction, and the detection's finding count is taken from
     /// the result. Clearing needs no analysis and skips this, restoring the base
@@ -366,7 +393,7 @@ impl WorkspaceDetectionService {
     ///   has been reclaimed.
     /// - `Conflict` if the detection has no analysis yet, or `expected_rev` is stale
     ///   (a concurrent edit won).
-    /// - `BadRequest` if the edits do not validate against the base analysis, or a
+    /// - `BadRequest` if the edits do not validate against the report, or a
     ///   single decision is too large to store.
     /// - A database error if a connection or the query fails.
     pub async fn set_edits(
@@ -408,7 +435,7 @@ impl WorkspaceDetectionService {
     }
 
     /// Splits `edits` into the decisions to store, after checking they apply to the
-    /// detection's base analysis as a redaction would apply them: under each
+    /// detection's report as a redaction would apply them: under each
     /// decision's author, keeping a stored decision's author when it is unchanged.
     /// Returns them with how many findings stand once they apply.
     async fn prepare_decisions(
@@ -456,43 +483,48 @@ impl WorkspaceDetectionService {
 
         // The set as sent is checked first: splitting keeps only the last of two
         // edits answering one question, which would hide their contradiction.
-        let mut audit = self.load_base_audit(workspace_id, &detection).await?;
-        edits.validate(&audit.report)?;
-        detection_decisions::apply(&mut audit.report, &attributed)?;
-        Ok((decisions, detection_decisions::finding_count(&audit.report)))
+        let mut pending = self.load_report(workspace_id, &detection).await?;
+        edits.validate(&pending.report)?;
+        detection_decisions::apply(&mut pending.report, &attributed)?;
+        Ok((
+            decisions,
+            detection_decisions::finding_count(&pending.report),
+        ))
     }
 
-    /// Loads a detection's base analysis (its [`Audit`]), for validating reviewer
-    /// edits against its report. Resolves the audit blob under a short-lived
+    /// Loads a detection's report (its [`PendingReport`]), for validating reviewer
+    /// edits against its report. Resolves the report blob under a short-lived
     /// connection, then restores it from storage (no connection held across the
     /// object-store round-trip).
     ///
-    /// [`Audit`]: elide_runtime::Audit
+    /// [`PendingReport`]: elide_runtime::PendingReport
     ///
     /// # Errors
     ///
     /// - `Conflict` if the detection has no analysis yet.
     /// - `NotFound` if the analysis blob has been reclaimed.
-    /// - `InternalServerError` if the stored audit cannot be decoded.
+    /// - `InternalServerError` if the stored report cannot be decoded.
     /// - A database error if a lookup fails.
-    async fn load_base_audit(
+    async fn load_report(
         &self,
         workspace_id: Uuid,
         detection: &WorkspaceDetectionModel,
-    ) -> Result<Audit> {
-        let audit_blob = {
+    ) -> Result<PendingReport> {
+        let report_blob = {
             let mut conn = self.postgres.get_connection().await?;
-            self.reader.resolve_audit_blob(&mut conn, detection).await?
+            self.reader
+                .resolve_report_blob(&mut conn, detection)
+                .await?
         };
-        self.reader.load_audit(workspace_id, &audit_blob).await
+        self.reader.load_report(workspace_id, &report_blob).await
     }
 
     /// Loads the exact policy definitions a detection was analyzed with, from the
     /// versions pinned when it ran, in the order it ran them: the engine applies
     /// rules in that order, first match winning.
     ///
-    /// Redaction derives from a detection's base audit, so it must reproduce the
-    /// policy versions that produced that audit rather than the policies' current
+    /// Redaction derives from a detection's report, so it must reproduce the
+    /// policy versions that produced that report rather than the policies' current
     /// versions — a policy edited since the detection ran would otherwise redact
     /// against a definition inconsistent with the analysis. A pinned version
     /// resolves even after its policy is soft-deleted, so a historical detection can

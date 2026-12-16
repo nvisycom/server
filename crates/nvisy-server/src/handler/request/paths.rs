@@ -85,6 +85,17 @@ pub struct WorkspaceDetectionPathParams {
     pub detection_id: DetectionId,
 }
 
+/// Path parameters for one entity of a detection's report.
+#[must_use]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionEntityPathParams {
+    /// Opaque identifier of the detection.
+    pub detection_id: DetectionId,
+    /// Identifier of the entity within the detection's report.
+    pub entity_id: Uuid,
+}
+
 /// Path parameters for a redaction.
 ///
 /// The redaction id is globally unique, so a redaction is addressed by id alone

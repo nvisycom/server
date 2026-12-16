@@ -1,6 +1,6 @@
 //! Blob reaper: reclaims stored objects once nothing references them.
 //!
-//! Every stored object — original documents, redacted outputs, audit blobs, and
+//! Every stored object — original documents, redacted outputs, report blobs, and
 //! intermediates — lives in a shared, ref-counted `workspace_blobs` row. A blob
 //! becomes reclaimable only when its last referrer is gone (`ref_count = 0`),
 //! which protects a blob shared by two identical uploads from being purged out
@@ -8,9 +8,9 @@
 //! releases its reference when its own window passes, or when it is deleted, and
 //! the blob is reclaimed once none is left. Each tick runs three stages:
 //!
-//! - **Referrer cleanup**: documents, audits, and detection intermediates hold a
+//! - **Referrer cleanup**: documents, reports, and detection intermediates hold a
 //!   reference for their whole life. This stage releases each one past its
-//!   retention window (a document's own `expires_at`, an audit's or
+//!   retention window (a document's own `expires_at`, a report's or
 //!   intermediate's blob expiry) by nulling the blob pointer (keeping the
 //!   document, detection, and redaction rows, which are ledger records) and
 //!   dropping the reference. A document keeps its bytes while a detection on it

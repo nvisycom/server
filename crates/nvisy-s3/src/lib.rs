@@ -4,7 +4,7 @@
 
 //! First-party S3-compatible blob storage.
 //!
-//! Holds Nvisy's own objects — uploaded files, detection audits, enrichment
+//! Holds Nvisy's own objects — uploaded files, detection reports, enrichment
 //! intermediates, redacted output, and avatars — in a single S3 bucket, one
 //! logical [`Bucket`] per key prefix. Built on `nvisy-object-store`'s
 //! `object_store` client, so it targets AWS S3 or any S3-compatible server
@@ -23,7 +23,8 @@ pub mod test_util;
 pub use client::{BlobStore, GetObject, S3Config};
 pub use error::{Error, Result};
 pub use key::{
-    AccountAvatarKey, AuditKey, Bucket, DocumentKey, IntermediateKey, ObjectKey, WorkspaceAvatarKey,
+    AccountAvatarKey, Bucket, DocumentKey, IntermediateKey, ObjectKey, ReportKey,
+    WorkspaceAvatarKey,
 };
 #[cfg(feature = "test_util")]
 pub use test_util::TestBlobStore;

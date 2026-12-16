@@ -3,12 +3,12 @@
 use std::io::Cursor;
 
 use bytes::Bytes;
-use elide_runtime::Audit;
+use elide_runtime::PendingReport;
 use elide_runtime::certificate::DocumentCertificate;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use nvisy_postgres::model::{NewBlob, WorkspaceDocument};
 use nvisy_postgres::types::{Retention, RetentionOverride, RetentionScope, RetentionSettings};
-use nvisy_s3::{AuditKey, DocumentKey, IntermediateKey, ObjectKey};
+use nvisy_s3::{DocumentKey, IntermediateKey, ObjectKey, ReportKey};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -35,7 +35,7 @@ pub struct StagedBlob {
 }
 
 /// Stages a pipeline run's outputs into the first-party blob store: encrypts and
-/// writes documents, audits, and enrichment intermediates, returning the
+/// writes documents, reports, and enrichment intermediates, returning the
 /// [`NewBlob`] the caller resolves into a row. Its read counterpart is
 /// [`ArtifactReader`].
 ///
@@ -43,7 +43,7 @@ pub struct StagedBlob {
 /// (all `Arc`-backed) and takes the per-request database connection as a method
 /// argument. Not to be confused with [`ExternalObjectStore`], which bridges
 /// *external* tenant object stores; this operates on the platform's own
-/// S3-compatible store, routing to the `Documents`, `Audits`, and
+/// S3-compatible store, routing to the `Documents`, `Reports`, and
 /// `Intermediates` [`Bucket`] prefixes.
 ///
 /// [`ArtifactReader`]: crate::service::ArtifactReader
@@ -63,51 +63,51 @@ impl ArtifactWriter {
         Self { infra, crypto }
     }
 
-    /// Encrypts a detection's analysis, writes it to the audit bucket, and builds
-    /// the [`StagedBlob`] that will hold it, under the audit-logs retention
+    /// Encrypts a detection's analysis, writes it to the reports bucket, and builds
+    /// the [`StagedBlob`] that will hold it, under the reports retention
     /// scope.
     ///
-    /// The audit is the map of detected PII, so it is encrypted with the
+    /// The report is the map of detected PII, so it is encrypted with the
     /// workspace key before it leaves the process. A detection points at it
-    /// through `audit_blob_id`.
-    ///
-    /// # Errors
-    ///
-    /// - `InternalServerError` if serializing or encrypting the audit fails.
-    /// - A storage error if the object write fails.
-    pub async fn stage_audit(
-        &self,
-        workspace_id: Uuid,
-        retention_override: Option<&RetentionOverride>,
-        workspace_settings: &RetentionSettings,
-        audit: &Audit,
-    ) -> Result<StagedBlob> {
-        let plaintext = to_json(audit)?;
-        let retention = workspace_settings.resolve(RetentionScope::AuditLogs, retention_override);
-        self.stage_encrypted(
-            AuditKey::generate(workspace_id),
-            workspace_id,
-            &plaintext,
-            retention,
-            Some(audit.digest().as_bytes().to_vec()),
-        )
-        .await
-    }
-
-    /// Encrypts a redaction's review audit, the [`AppliedReport`] of what it
-    /// redacted, writes it to the audit bucket, and builds the [`StagedBlob`]
-    /// that will hold it, under the audit-logs retention scope it shares with
-    /// the detection's analysis.
-    ///
-    /// The report locates every redacted entity, so it is encrypted with the
-    /// workspace key before it leaves the process. A redaction points at it
-    /// through `review_audit_blob_id`.
+    /// through `report_blob_id`.
     ///
     /// # Errors
     ///
     /// - `InternalServerError` if serializing or encrypting the report fails.
     /// - A storage error if the object write fails.
-    pub async fn stage_review(
+    pub async fn stage_report(
+        &self,
+        workspace_id: Uuid,
+        retention_override: Option<&RetentionOverride>,
+        workspace_settings: &RetentionSettings,
+        report: &PendingReport,
+    ) -> Result<StagedBlob> {
+        let plaintext = to_json(report)?;
+        let retention = workspace_settings.resolve(RetentionScope::Reports, retention_override);
+        self.stage_encrypted(
+            ReportKey::generate(workspace_id),
+            workspace_id,
+            &plaintext,
+            retention,
+            Some(report.digest().as_bytes().to_vec()),
+        )
+        .await
+    }
+
+    /// Encrypts a redaction's applied report, the [`AppliedReport`] of what it
+    /// redacted, writes it to the reports bucket, and builds the [`StagedBlob`]
+    /// that will hold it, under the reports retention scope it shares with
+    /// the detection's analysis.
+    ///
+    /// The report locates every redacted entity, so it is encrypted with the
+    /// workspace key before it leaves the process. A redaction points at it
+    /// through `applied_report_blob_id`.
+    ///
+    /// # Errors
+    ///
+    /// - `InternalServerError` if serializing or encrypting the report fails.
+    /// - A storage error if the object write fails.
+    pub async fn stage_applied_report(
         &self,
         workspace_id: Uuid,
         retention_override: Option<&RetentionOverride>,
@@ -115,7 +115,7 @@ impl ArtifactWriter {
         report: &AppliedReport,
     ) -> Result<StagedBlob> {
         let digest = Some(report.digest().as_bytes().to_vec());
-        self.stage_audit_log(
+        self.stage_in_reports(
             workspace_id,
             retention_override,
             workspace_settings,
@@ -125,13 +125,13 @@ impl ArtifactWriter {
         .await
     }
 
-    /// Encrypts a redaction's [`DocumentCertificate`], writes it to the audit bucket,
-    /// and builds the [`StagedBlob`] that will hold it, under the audit-logs
-    /// retention scope it shares with the review audit it vouches for.
+    /// Encrypts a redaction's [`DocumentCertificate`], writes it to the reports bucket,
+    /// and builds the [`StagedBlob`] that will hold it, under the reports
+    /// retention scope it shares with the applied report it vouches for.
     ///
     /// The certificate holds no redacted value, but it names the document and
     /// carries the reviewers' free-text reasons, so it is encrypted with the
-    /// workspace key like the audit. A redaction points at it through
+    /// workspace key like the report. A redaction points at it through
     /// `certificate_blob_id`.
     ///
     /// # Errors
@@ -146,7 +146,7 @@ impl ArtifactWriter {
         workspace_settings: &RetentionSettings,
         certificate: &DocumentCertificate,
     ) -> Result<StagedBlob> {
-        self.stage_audit_log(
+        self.stage_in_reports(
             workspace_id,
             retention_override,
             workspace_settings,
@@ -262,9 +262,9 @@ impl ArtifactWriter {
         }
     }
 
-    /// Serializes `value` and stages it in the audit bucket under the audit-logs
+    /// Serializes `value` and stages it in the reports bucket under the reports
     /// retention scope, recording `audit_digest` when it has one.
-    async fn stage_audit_log(
+    async fn stage_in_reports(
         &self,
         workspace_id: Uuid,
         retention_override: Option<&RetentionOverride>,
@@ -273,9 +273,9 @@ impl ArtifactWriter {
         audit_digest: Option<Vec<u8>>,
     ) -> Result<StagedBlob> {
         let plaintext = to_json(value)?;
-        let retention = workspace_settings.resolve(RetentionScope::AuditLogs, retention_override);
+        let retention = workspace_settings.resolve(RetentionScope::Reports, retention_override);
         self.stage_encrypted(
-            AuditKey::generate(workspace_id),
+            ReportKey::generate(workspace_id),
             workspace_id,
             &plaintext,
             retention,
@@ -331,7 +331,7 @@ impl ArtifactWriter {
     }
 }
 
-/// Serializes an audit or artifact set for staging.
+/// Serializes a report or artifact set for staging.
 fn to_json(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|err| -> Error {
         ErrorKind::InternalServerError

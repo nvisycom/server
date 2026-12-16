@@ -52,9 +52,8 @@ test_util = [
 # Elide crates
 elide-runtime = { workspace = true, features = [
     "all-modalities",
-    "audit-json",
-    "audit-csv",
-    "audit-zip",
+    "export-csv",
+    "export-zip",
     "certificate-pdf",
 ] }
 
@@ -93,7 +92,7 @@ tower-http = { workspace = true, features = [] }
 axum-test = { workspace = true, features = [], optional = true }
 
 # OpenAPI/Documentation
-aide = { workspace = true, features = ["axum", "axum-query", "axum-extra-query", "axum-form", "axum-json", "axum-multipart", "axum-extra", "bytes", "http"] }
+aide = { workspace = true, features = ["axum", "axum-query", "axum-extra-query", "axum-extra-headers", "axum-form", "axum-json", "axum-multipart", "axum-extra", "bytes", "http"] }
 schemars = { workspace = true, features = [] }
 indexmap = { workspace = true, features = [] }
 pulldown-cmark = { workspace = true, features = [] }

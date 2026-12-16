@@ -1,11 +1,11 @@
-//! A redaction's review audit and certificate, end to end: detect, decide,
+//! A redaction's applied report and certificate, end to end: detect, decide,
 //! redact, then read them back.
 #![cfg(feature = "test_util")]
 
 use std::collections::HashSet;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum_test::multipart::{MultipartForm, Part};
 use elide_runtime::elide::entity::LabelRef;
 use elide_runtime::elide::modality::text::Text;
@@ -87,8 +87,23 @@ async fn set_edits(app: &TestApp, path: &str, actor: &Actor, rev: i32, edits: &[
         .assert_status_ok();
 }
 
+/// The id of the first entity the detection at `path` kept.
+async fn first_entity(app: &TestApp, path: &str, actor: &Actor) -> Uuid {
+    let entities: Value = app
+        .server()
+        .get(&format!("{path}/entities"))
+        .authorization_bearer(&actor.jwt)
+        .await
+        .json();
+    entities["parts"][0]["entities"][0]["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .expect("the detected email address")
+}
+
 /// Redacts `document` after the owner relabels its email address and the editor
-/// suppresses it, returning the detection's analysis and the redaction's id.
+/// suppresses it, returning the id of the report the detection found and the
+/// redaction's id.
 async fn redact_with_two_reviewers(
     app: &TestApp,
     workspace: Uuid,
@@ -97,16 +112,15 @@ async fn redact_with_two_reviewers(
 ) -> (Value, String) {
     let document = upload(app, workspace, owner).await;
     let path = detect(app, workspace, owner, &document).await;
-    let analysis: Value = app
+    let entity = first_entity(app, &path, owner).await;
+    let pending: Value = app
         .server()
-        .get(&format!("{path}/analysis"))
+        .get(&format!("{path}/report"))
+        .add_query_param("format", "json")
         .authorization_bearer(&owner.jwt)
         .await
         .json();
-    let entity: Uuid = analysis["report"]["parts"][0]["entities"][0]["id"]
-        .as_str()
-        .and_then(|id| id.parse().ok())
-        .expect("the detected email address");
+    let report = pending["report"]["id"].clone();
 
     // The owner relabels the entity; the editor keeps that and suppresses it, so
     // each decision has its own author.
@@ -134,7 +148,7 @@ async fn redact_with_two_reviewers(
         .as_str()
         .expect("the redaction id")
         .to_owned();
-    (analysis, redaction)
+    (report, redaction)
 }
 
 /// Each entry of a certificate's activity, as its kind and who did it.
@@ -234,24 +248,24 @@ fn account_ids(response: &Value) -> HashSet<String> {
 }
 
 #[tokio::test]
-async fn the_review_audit_credits_every_reviewer_decision() {
+async fn the_applied_report_credits_every_reviewer_decision() {
     let app = TestApp::spawn().await;
     let _workers = app.spawn_workers();
     let (owner, workspace) = app.workspace_owner().await;
     let editor = app.member_of(workspace, WorkspaceRole::Editor).await;
 
-    let (analysis, redaction) = redact_with_two_reviewers(&app, workspace, &owner, &editor).await;
+    let (report, redaction) = redact_with_two_reviewers(&app, workspace, &owner, &editor).await;
 
-    let review_path = format!("/workspaces/{workspace}/redactions/{redaction}/review");
-    let review: Value = app
+    let applied_report_path = format!("/workspaces/{workspace}/redactions/{redaction}/report");
+    let applied: Value = app
         .server()
-        .get(&review_path)
+        .get(&applied_report_path)
         .authorization_bearer(&editor.jwt)
         .await
         .json();
 
-    // The review is the report the detection's analysis was applied from.
-    assert_eq!(review["report"]["id"], analysis["report"]["id"]);
+    // The applied report is the report the detection found, with the edits applied.
+    assert_eq!(applied["report"]["id"], report);
 
     // Each reviewer's decision is on the entity's trail under their account id,
     // and every account the trail names is resolved.
@@ -259,7 +273,7 @@ async fn the_review_audit_credits_every_reviewer_decision() {
         .iter()
         .map(Uuid::to_string)
         .collect();
-    let trail = review["report"]["parts"][0]["entities"][0]["audit"]
+    let trail = applied["report"]["parts"][0]["entities"][0]["audit"]
         .as_array()
         .expect("the entity's trail");
     let named: HashSet<String> = trail
@@ -269,11 +283,11 @@ async fn the_review_audit_credits_every_reviewer_decision() {
         .map(ToOwned::to_owned)
         .collect();
     assert_eq!(named, both, "{trail:#?}");
-    assert_eq!(account_ids(&review), both);
+    assert_eq!(account_ids(&applied), both);
 
     let outsider = app.actor().await;
     app.server()
-        .get(&review_path)
+        .get(&applied_report_path)
         .authorization_bearer(&outsider.jwt)
         .await
         .assert_status_forbidden();
@@ -285,7 +299,7 @@ async fn the_certificate_names_its_accounts_and_verifies_by_reference() {
     let _workers = app.spawn_workers();
     let (owner, workspace) = app.workspace_owner().await;
     let editor = app.member_of(workspace, WorkspaceRole::Editor).await;
-    let (analysis, redaction) = redact_with_two_reviewers(&app, workspace, &owner, &editor).await;
+    let (report, redaction) = redact_with_two_reviewers(&app, workspace, &owner, &editor).await;
 
     let path = format!("/workspaces/{workspace}/redactions/{redaction}/certificate");
     let response: Value = app
@@ -298,7 +312,7 @@ async fn the_certificate_names_its_accounts_and_verifies_by_reference() {
 
     // It vouches for the report the redaction applied, under the account that
     // redacted, and resolves that account and each reviewer.
-    assert_eq!(certificate["redaction"]["report"], analysis["report"]["id"]);
+    assert_eq!(certificate["redaction"]["report"], report);
     assert_eq!(certificate["redacted_by"], owner.account_id.to_string());
     let deciders: HashSet<String> = certificate["redaction"]["decisions"]
         .as_array()
@@ -519,16 +533,7 @@ async fn the_document_list_shows_where_each_original_stands() {
 
     // The finding count follows the reviewer edits, and returns once they are
     // cleared.
-    let analysis: Value = app
-        .server()
-        .get(&format!("{path}/analysis"))
-        .authorization_bearer(&owner.jwt)
-        .await
-        .json();
-    let entity: Uuid = analysis["report"]["parts"][0]["entities"][0]["id"]
-        .as_str()
-        .and_then(|id| id.parse().ok())
-        .expect("the detected email address");
+    let entity = first_entity(&app, &path, &owner).await;
     let suppress = Edit::Suppress(Suppress {
         id: entity,
         reason: None,
@@ -577,6 +582,124 @@ async fn the_document_list_shows_where_each_original_stands() {
         })
     );
     assert_eq!(counts("?search=no-such-file").await["redacted"], 0);
+}
+
+#[tokio::test]
+async fn the_entity_list_says_what_found_each_entity_without_its_trail() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+
+    let listed: Value = app
+        .server()
+        .get(&format!("{path}/entities"))
+        .authorization_bearer(&owner.jwt)
+        .await
+        .json();
+    let part = &listed["parts"][0];
+    assert_eq!(part["modality"], "text", "{listed:#?}");
+    let entity = &part["entities"][0];
+    assert_eq!(entity["label"], "email_address", "{entity:#?}");
+    assert_eq!(entity["suppressed"], false);
+    assert!(entity.get("audit").is_none(), "{entity:#?}");
+    let origins = entity["origins"].as_array().expect("the origins");
+    assert!(!origins.is_empty(), "{entity:#?}");
+}
+
+#[tokio::test]
+async fn unchanged_entities_are_not_sent_again() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    let entities = format!(
+        "{}/entities",
+        detect(&app, workspace, &owner, &document).await
+    );
+
+    let first = app
+        .server()
+        .get(&entities)
+        .authorization_bearer(&owner.jwt)
+        .await;
+    first.assert_status_ok();
+    assert_eq!(first.header(header::CACHE_CONTROL), "private, no-cache");
+    let etag = first.header(header::ETAG);
+
+    // The client's copy is current: no body.
+    let again = app
+        .server()
+        .get(&entities)
+        .authorization_bearer(&owner.jwt)
+        .add_header(header::IF_NONE_MATCH, etag.clone())
+        .await;
+    again.assert_status(StatusCode::NOT_MODIFIED);
+    assert_eq!(again.header(header::ETAG), etag);
+    assert!(again.as_bytes().is_empty());
+
+    // Another tag gets the entities.
+    app.server()
+        .get(&entities)
+        .authorization_bearer(&owner.jwt)
+        .add_header(header::IF_NONE_MATCH, HeaderValue::from_static("\"other\""))
+        .await
+        .assert_status_ok();
+
+    // A malformed tag names no cached copy, so it gets the entities too.
+    app.server()
+        .get(&entities)
+        .authorization_bearer(&owner.jwt)
+        .add_header(header::IF_NONE_MATCH, HeaderValue::from_static("not a tag"))
+        .await
+        .assert_status_ok();
+}
+
+#[tokio::test]
+async fn one_entity_comes_with_its_trail() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+    let entity = first_entity(&app, &path, &owner).await;
+
+    let found = app
+        .server()
+        .get(&format!("{path}/entities/{entity}"))
+        .authorization_bearer(&owner.jwt)
+        .await;
+    found.assert_status_ok();
+    let etag = found.header(header::ETAG);
+    let found: Value = found.json();
+    assert_eq!(found["modality"], "text", "{found:#?}");
+    assert_eq!(found["entity"]["id"], entity.to_string(), "{found:#?}");
+    assert!(found["entity"].get("audit").is_some(), "{found:#?}");
+
+    // The entity's cached copy stays current.
+    app.server()
+        .get(&format!("{path}/entities/{entity}"))
+        .authorization_bearer(&owner.jwt)
+        .add_header(header::IF_NONE_MATCH, etag.clone())
+        .await
+        .assert_status(StatusCode::NOT_MODIFIED);
+
+    // The list's tag cannot stand in for an entity: an unknown one is a 404
+    // even when the request sends it.
+    let report_tag = app
+        .server()
+        .get(&format!("{path}/entities"))
+        .authorization_bearer(&owner.jwt)
+        .await
+        .header(header::ETAG);
+    assert_ne!(report_tag, etag);
+    app.server()
+        .get(&format!("{path}/entities/{}", Uuid::new_v4()))
+        .authorization_bearer(&owner.jwt)
+        .add_header(header::IF_NONE_MATCH, report_tag)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

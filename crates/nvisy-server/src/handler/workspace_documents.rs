@@ -280,9 +280,9 @@ async fn download_document(
     let workspace = &authz.workspace;
 
     // The permission a download requires depends on the document's kind, so the
-    // raw original bytes and the redacted output are gated separately. Audit and
+    // raw original bytes and the redacted output are gated separately. Report and
     // intermediate bytes are not documents; they download through the
-    // detection-audit endpoints under DownloadAudit.
+    // detection report endpoints under DownloadReports.
     let found = documents
         .find(workspace.id, path_params.document_id)
         .await?;

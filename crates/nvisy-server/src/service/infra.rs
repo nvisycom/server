@@ -23,7 +23,7 @@ pub struct Infra {
     pub postgres: PgClient,
     /// The NATS client (`JetStream`, KV, messaging).
     pub nats: NatsClient,
-    /// The S3-compatible blob store (files, audits, avatars).
+    /// The S3-compatible blob store (files, reports, avatars).
     pub blobs: BlobStore,
 }
 

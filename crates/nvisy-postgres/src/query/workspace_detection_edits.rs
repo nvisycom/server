@@ -91,7 +91,7 @@ impl DetectionEditRepository for PgConnection {
             // stale guard trips. The bump also locks the detection row, so the
             // decision rewrite below cannot interleave with a concurrent writer.
             // The finding count is rewritten with the decisions, or restored to
-            // the base analysis's when they are cleared.
+            // the report's when they are cleared.
             let updated: Option<WorkspaceDetection> = diesel::update(
                 workspace_detections::table
                     .filter(dsl::id.eq(detection_id))

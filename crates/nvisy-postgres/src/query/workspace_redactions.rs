@@ -40,7 +40,7 @@ pub struct DetectionRedactedOutput {
 /// Repository for workspace redaction database operations.
 ///
 /// A redaction is one redact pass over a detection's analysis; a detection can
-/// have many. Each redaction owns the review audit it applied and the redacted
+/// have many. Each redaction owns the applied report of what it redacted and the redacted
 /// document it produced.
 pub trait WorkspaceRedactionRepository {
     /// Lists live outputs for a page of detections, newest first within each run.

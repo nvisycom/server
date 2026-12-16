@@ -22,8 +22,8 @@ CREATE TABLE workspace_detections (
     account_id      UUID                    NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
 
     -- What a detection relates to. The input is the source document (required);
-    -- the produced analysis (the "audit" findings set) is a blob pointed at by
-    -- `audit_blob_id` below. The enrichment intermediate (OCR layout, transcript)
+    -- the report of what it found is a blob pointed at by `report_blob_id`
+    -- below. The enrichment intermediate (OCR layout, transcript)
     -- is a blob the analysis may produce, served to the client; null until (and
     -- unless) an enricher runs. A detection is append-only history:
     -- the input cascades with a whole-workspace teardown; the intermediate blob
@@ -35,14 +35,13 @@ CREATE TABLE workspace_detections (
     -- across referrers with different retention.
     intermediate_expires_at TIMESTAMPTZ     DEFAULT NULL,
 
-    -- The detection's base analysis: the engine's findings set (the "audit"),
-    -- stored as bytes in a blob. NULL before the analysis commits and again once
-    -- the bytes are reclaimed on retention (the detection row — a ledger record —
-    -- is kept either way). Served as the detection's findings and reloaded to
-    -- re-redact.
-    audit_blob_id         UUID              DEFAULT NULL REFERENCES workspace_blobs (id) ON DELETE SET NULL,
-    -- When the base analysis's bytes are released, from the audit-logs retention.
-    audit_expires_at      TIMESTAMPTZ       DEFAULT NULL,
+    -- The detection's report: the engine's findings set, stored as bytes in a
+    -- blob. NULL before the analysis commits and again once the bytes are
+    -- reclaimed on retention (the detection row — a ledger record — is kept
+    -- either way). Served as the detection's findings and reloaded to re-redact.
+    report_blob_id        UUID              DEFAULT NULL REFERENCES workspace_blobs (id) ON DELETE SET NULL,
+    -- When the report's bytes are released, from the reports retention.
+    report_expires_at     TIMESTAMPTZ       DEFAULT NULL,
 
     -- Detection attributes
     status          DETECTION_STATUS        NOT NULL DEFAULT 'pending',
@@ -122,20 +121,20 @@ CREATE INDEX workspace_detections_intermediate_blob_idx
     ON workspace_detections (intermediate_blob_id)
     WHERE intermediate_blob_id IS NOT NULL;
 
--- Back the base-audit blob reference, walked by the retention sweep that reclaims
+-- Back the report blob reference, walked by the retention sweep that reclaims
 -- the analysis bytes and nulls this pointer.
-CREATE INDEX workspace_detections_audit_blob_idx
-    ON workspace_detections (audit_blob_id)
-    WHERE audit_blob_id IS NOT NULL;
+CREATE INDEX workspace_detections_report_blob_idx
+    ON workspace_detections (report_blob_id)
+    WHERE report_blob_id IS NOT NULL;
 
--- The reaper's walks for detections whose intermediate or base-analysis
+-- The reaper's walks for detections whose intermediate or report
 -- retention window has passed.
 CREATE INDEX workspace_detections_intermediate_expiry_idx
     ON workspace_detections (intermediate_expires_at)
     WHERE intermediate_blob_id IS NOT NULL;
-CREATE INDEX workspace_detections_audit_expiry_idx
-    ON workspace_detections (audit_expires_at)
-    WHERE audit_blob_id IS NOT NULL;
+CREATE INDEX workspace_detections_report_expiry_idx
+    ON workspace_detections (report_expires_at)
+    WHERE report_blob_id IS NOT NULL;
 
 -- Idempotent detect: at most one live detection per (workspace, idempotency key),
 -- so a retry replays the existing detection. Partial on live rows: a soft-deleted
@@ -155,8 +154,8 @@ COMMENT ON COLUMN workspace_detections.account_id IS 'Account that triggered the
 COMMENT ON COLUMN workspace_detections.input_document_id IS 'Source document the detection analyzes';
 COMMENT ON COLUMN workspace_detections.intermediate_blob_id IS 'Enrichment intermediate blob (OCR layout, transcript) served to the client; NULL if no enricher ran';
 COMMENT ON COLUMN workspace_detections.intermediate_expires_at IS 'When the intermediate bytes are released (intermediates retention)';
-COMMENT ON COLUMN workspace_detections.audit_blob_id IS 'Base analysis (findings set) blob; NULL before analysis commits and once the bytes are reclaimed on retention (the row is kept)';
-COMMENT ON COLUMN workspace_detections.audit_expires_at IS 'When the base analysis bytes are released (audit-logs retention)';
+COMMENT ON COLUMN workspace_detections.report_blob_id IS 'Report blob; NULL before analysis commits and once the bytes are reclaimed on retention (the row is kept)';
+COMMENT ON COLUMN workspace_detections.report_expires_at IS 'When the report bytes are released (reports retention)';
 COMMENT ON COLUMN workspace_detections.status IS 'Current detection status';
 COMMENT ON COLUMN workspace_detections.idempotency_key IS 'Detect idempotency key (dedupes retries)';
 COMMENT ON COLUMN workspace_detections.retention_override IS 'Retention override the detection ran under, snapshotted at create; read on redact so output retention reflects the run, not a since-edited pipeline. NULL falls back to the workspace baseline';
@@ -169,7 +168,7 @@ COMMENT ON COLUMN workspace_detections.deleted_at IS 'Soft-deletion timestamp; N
 
 -- Detection edits: a detection's reviewer decisions, one row per decision, each
 -- attributed to the reviewer who last set it. Together they form the edits layered
--- over the detection's immutable base analysis at redact time. They live here, not
+-- over the detection's immutable report at redact time. They live here, not
 -- per redact request, so corrections survive between redactions and a solo user
 -- keeps their work without opening a review.
 CREATE TABLE workspace_detection_edits (
@@ -202,10 +201,10 @@ CREATE TABLE workspace_detection_edits (
 CREATE INDEX workspace_detection_edits_account_idx
     ON workspace_detection_edits (account_id);
 
-COMMENT ON TABLE workspace_detection_edits IS 'A detection''s reviewer decisions, one per row, each attributed to the reviewer who last set it; layered over the base analysis at redact time.';
+COMMENT ON TABLE workspace_detection_edits IS 'A detection''s reviewer decisions, one per row, each attributed to the reviewer who last set it; layered over the report at redact time.';
 COMMENT ON COLUMN workspace_detection_edits.detection_id IS 'Detection the decision is about';
 COMMENT ON COLUMN workspace_detection_edits.decision_key IS 'What the decision is about (an entity and channel, a hidden item, or an added entity''s content), derived by the server';
-COMMENT ON COLUMN workspace_detection_edits.account_id IS 'Reviewer who last set the decision; named as its actor in the redaction audit';
+COMMENT ON COLUMN workspace_detection_edits.account_id IS 'Reviewer who last set the decision; named as its actor in the applied report';
 COMMENT ON COLUMN workspace_detection_edits.edit IS 'The decision, as an engine EditSet holding exactly one edit (JSON, 2B-64KB)';
 COMMENT ON COLUMN workspace_detection_edits.created_at IS 'When the decision was first set';
 COMMENT ON COLUMN workspace_detection_edits.updated_at IS 'When the decision was last set';

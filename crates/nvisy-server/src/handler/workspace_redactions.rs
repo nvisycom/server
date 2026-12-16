@@ -1,5 +1,5 @@
-//! Redaction handlers: list a detection's redactions, read a redaction's review
-//! audit and its certificate, and verify a certificate by its reference.
+//! Redaction handlers: list a detection's redactions, read a redaction's applied
+//! report and its certificate, and verify a certificate by its reference.
 //!
 //! A redaction is produced by `POST /detections/{detectionId}/redactions/` (in
 //! [`detections`]); these endpoints read them back.
@@ -23,8 +23,8 @@ use crate::handler::request::{
     WorkspaceRedactionPathParams, WorkspaceRedactionsQuery,
 };
 use crate::handler::response::{
-    CertificateVerification, WorkspaceRedactionCertificate, WorkspaceRedactionResult,
-    WorkspaceRedactionReview, WorkspaceRedactionsPage, WorkspaceRef,
+    CertificateVerification, WorkspaceRedactionCertificate, WorkspaceRedactionReport,
+    WorkspaceRedactionResult, WorkspaceRedactionsPage, WorkspaceRef,
 };
 use crate::handler::utility::DownloadDocs;
 use crate::response::{ErrorResponse, Result, attachment_headers};
@@ -63,7 +63,7 @@ fn list_detection_redactions_docs(op: TransformOperation) -> TransformOperation 
         .description(
             "Returns a detection's redactions, most recent first, cursor-paginated. Each \
              redaction is one redact pass with its own reviewer edits, output document, and \
-             review audit.",
+             applied report.",
         )
         .response::<200, Json<WorkspaceRedactionsPage>>()
 }
@@ -95,12 +95,12 @@ fn list_workspace_redactions_docs(op: TransformOperation) -> TransformOperation 
         .description(
             "Returns all redactions across the workspace, most recent first, cursor-paginated, \
              with optional detection and document filters. Each redaction is one redact pass \
-             with its own reviewer edits, output document, and review audit.",
+             with its own reviewer edits, output document, and applied report.",
         )
         .response::<200, Json<WorkspaceRedactionsPage>>()
 }
 
-/// Returns a redaction's review audit: the applied report of what it redacted,
+/// Returns a redaction's applied report: what it redacted,
 /// each entity's trail from detection to redaction, with the accounts its
 /// reviewer events name.
 #[tracing::instrument(
@@ -109,29 +109,29 @@ fn list_workspace_redactions_docs(op: TransformOperation) -> TransformOperation 
         redaction_id = %path_params.redaction_id,
     )
 )]
-async fn get_redaction_review(
+async fn get_redaction_report(
     State(redactions): State<domain::WorkspaceRedactionService>,
-    authz: Authorized<markers::DownloadAudit>,
+    authz: Authorized<markers::DownloadReports>,
     Path(path_params): Path<WorkspaceRedactionPathParams>,
-) -> Result<Json<WorkspaceRedactionReview>> {
-    tracing::debug!(target: TRACING_TARGET, "Getting redaction review audit");
+) -> Result<Json<WorkspaceRedactionReport>> {
+    tracing::debug!(target: TRACING_TARGET, "Getting redaction applied report");
 
-    let review = redactions
-        .review_audit(authz.workspace.id, path_params.redaction_id.as_uuid())
+    let report = redactions
+        .applied_report(authz.workspace.id, path_params.redaction_id.as_uuid())
         .await?;
-    Ok(Json(WorkspaceRedactionReview::from_output(review)))
+    Ok(Json(WorkspaceRedactionReport::from_output(report)))
 }
 
-fn get_redaction_review_docs(op: TransformOperation) -> TransformOperation {
-    op.summary("Get redaction review")
+fn get_redaction_report_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Get redaction report")
         .description(
-            "Returns the redaction's review audit: the applied report of what it redacted, \
+            "Returns the redaction's applied report: what it redacted, \
              each entity's trail running from detection through the reviewer decisions in force \
              at redact time to the redaction that ran on it. Unlike the detection's findings, it \
              is fixed once the redaction is made. Each reviewer event's `by` is the account id of the reviewer who made that \
              decision, and `accounts` resolves every one of them.",
         )
-        .response::<200, Json<WorkspaceRedactionReview>>()
+        .response::<200, Json<WorkspaceRedactionReport>>()
         .response::<409, Json<ErrorResponse>>()
 }
 
@@ -145,7 +145,7 @@ fn get_redaction_review_docs(op: TransformOperation) -> TransformOperation {
 )]
 async fn get_redaction_certificate(
     State(redactions): State<domain::WorkspaceRedactionService>,
-    authz: Authorized<markers::DownloadAudit>,
+    authz: Authorized<markers::DownloadReports>,
     Path(path_params): Path<WorkspaceRedactionPathParams>,
 ) -> Result<Json<WorkspaceRedactionCertificate>> {
     tracing::debug!(target: TRACING_TARGET, "Getting redaction certificate");
@@ -164,7 +164,7 @@ fn get_redaction_certificate_docs(op: TransformOperation) -> TransformOperation 
             "Returns the certificate the redaction was issued with: what it withheld and what it \
              left visible, and why; the files it read and wrote by digest; the policies it ran \
              under; and each reviewer decision behind it. Its `redaction.digest` matches the \
-             redaction's review audit. `status` is where it stands now, as its PDF and its \
+             redaction's applied report. `status` is where it stands now, as its PDF and its \
              verification show it: `superseded` once a review approved another redaction of the \
              document after this one was made, `complete` once a review approved this one, \
              `needs_review` while a review of the document is open or the workspace requires one, \
@@ -193,7 +193,7 @@ fn get_redaction_certificate_docs(op: TransformOperation) -> TransformOperation 
 )]
 async fn download_redaction_certificate(
     State(redactions): State<domain::WorkspaceRedactionService>,
-    authz: Authorized<markers::DownloadAudit>,
+    authz: Authorized<markers::DownloadReports>,
     Path(path_params): Path<WorkspaceRedactionPathParams>,
 ) -> Result<(HeaderMap, Body)> {
     tracing::debug!(target: TRACING_TARGET, "Downloading redaction certificate");
@@ -286,8 +286,8 @@ pub fn routes() -> ApiRouter<ServiceState> {
             get_with(list_detection_redactions, list_detection_redactions_docs),
         )
         .api_route(
-            "/workspaces/{workspaceId}/redactions/{redactionId}/review",
-            get_with(get_redaction_review, get_redaction_review_docs),
+            "/workspaces/{workspaceId}/redactions/{redactionId}/report",
+            get_with(get_redaction_report, get_redaction_report_docs),
         )
         .api_route(
             "/workspaces/{workspaceId}/redactions/{redactionId}/certificate",

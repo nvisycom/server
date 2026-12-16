@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP API server built on Axum and Tokio, with OpenAPI documentation and Scalar UI
 - PostgreSQL data layer via Diesel (async) with deadpool connection pooling
 - NATS JetStream messaging, job queues, and KV
-- First-party S3-compatible blob storage for documents, audits, and avatars, encrypted at rest
+- First-party S3-compatible blob storage for documents, reports, and avatars, encrypted at rest
 - Multi-tenant workspace hierarchy (accounts → workspaces → documents)
 - JWT authentication with Ed25519 (EdDSA) signing; password and OIDC (Google, Microsoft) sign-in
 - Document detect/redact pipeline over a transactional Postgres work queue
@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **nvisy-core** - Shared foundation types and utilities
 - **nvisy-postgres** - Type-safe async PostgreSQL data layer
 - **nvisy-nats** - NATS client (JetStream messaging, job queues, KV)
-- **nvisy-s3** - First-party S3-compatible blob storage (files, audits, avatars)
+- **nvisy-s3** - First-party S3-compatible blob storage (files, reports, avatars)
 - **nvisy-object-store** - External tenant object-store providers (S3, Azure, GCS)
 - **nvisy-file-service** - OAuth-based cloud file-service providers (Google Drive, Dropbox)
 - **nvisy-assistant** - LLM assistant engine and providers (OpenAI, Ollama, Anthropic)

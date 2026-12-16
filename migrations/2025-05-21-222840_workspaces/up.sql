@@ -94,7 +94,7 @@ CREATE TYPE WORKSPACE_ROLE AS ENUM (
     'owner',        -- Full workspace ownership and management
     'admin',        -- Can manage members, connections, and settings
     'editor',       -- Can edit content and download original files
-    'reviewer'      -- Can review redacted output and audits, not originals
+    'reviewer'      -- Can review redacted output and reports, not originals
 );
 
 COMMENT ON TYPE WORKSPACE_ROLE IS 'Access role of a workspace member: owner, admin, editor, or reviewer.';

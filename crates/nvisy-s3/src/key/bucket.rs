@@ -16,9 +16,9 @@ pub enum Bucket {
     /// Uploaded and processed document objects.
     #[strum(serialize = "DOCUMENTS")]
     Documents,
-    /// Detection analysis blobs (audits, review audits).
-    #[strum(serialize = "DOCUMENT_AUDITS")]
-    Audits,
+    /// Engine output (reports, applied reports, certificates).
+    #[strum(serialize = "DOCUMENT_REPORTS")]
+    Reports,
     /// Transient pipeline intermediates (enrichment: OCR layout, transcripts).
     #[strum(serialize = "INTERMEDIATES")]
     Intermediates,
@@ -42,7 +42,7 @@ impl Bucket {
     pub const fn prefix(self) -> &'static str {
         match self {
             Self::Documents => "documents",
-            Self::Audits => "audits",
+            Self::Reports => "reports",
             Self::Intermediates => "intermediates",
             Self::Avatars => "avatars",
         }
@@ -66,7 +66,7 @@ mod tests {
     fn name_round_trips_through_from_name() {
         for bucket in [
             Bucket::Documents,
-            Bucket::Audits,
+            Bucket::Reports,
             Bucket::Intermediates,
             Bucket::Avatars,
         ] {

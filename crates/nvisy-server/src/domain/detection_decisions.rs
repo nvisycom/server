@@ -131,7 +131,7 @@ pub(crate) fn finding_count(report: &Report) -> i32 {
     let count = report
         .parts()
         .entities()
-        .filter(|part| !part.entity.is_suppressed())
+        .filter(|part| !part.entity().is_suppressed())
         .count();
     i32::try_from(count).unwrap_or(i32::MAX)
 }
@@ -139,7 +139,7 @@ pub(crate) fn finding_count(report: &Report) -> i32 {
 /// The accounts the reviewer events in a report's parts name, sorted by id.
 ///
 /// Every decision this server lands names its author by account id, so each
-/// reviewer an audit names is an account. A name that is not an account id is
+/// reviewer an entity's trail names is an account. A name that is not an account id is
 /// skipped.
 pub(crate) fn reviewers(parts: Parts<'_>) -> Vec<Uuid> {
     parts

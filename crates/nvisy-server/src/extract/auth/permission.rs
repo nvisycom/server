@@ -29,13 +29,13 @@ pub enum Permission {
     DownloadOriginalDocuments,
     /// Can download the bytes of redacted output documents.
     DownloadRedactedDocuments,
-    /// Can download detection audit content (analyses and reviews).
-    DownloadAudit,
+    /// Can download detection and redaction reports, and certificates.
+    DownloadReports,
     /// Can delete documents from the workspace.
     DeleteDocuments,
 
     // Detection permissions
-    /// Can view detections and their results (analyses, redactions, audits).
+    /// Can view detections and their results (analyses, redactions, reports).
     ViewDetections,
     /// Can run detections (analyze a document for findings).
     RunDetections,
@@ -124,7 +124,7 @@ impl Permission {
             Self::ViewWorkspace
             | Self::ViewDocuments
             | Self::DownloadRedactedDocuments
-            | Self::DownloadAudit
+            | Self::DownloadReports
             | Self::ViewDetections
             | Self::ViewReviews
             | Self::Review
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn security_boundaries_map_to_the_right_minimum_role() {
         // The review-vs-original split is a real boundary: a Reviewer may see and
-        // download redacted output and audit, but never the original bytes.
+        // download redacted output and reports, but never the original bytes.
         assert_eq!(
             Permission::ViewDocuments.minimum_required_role(),
             WorkspaceRole::Reviewer
