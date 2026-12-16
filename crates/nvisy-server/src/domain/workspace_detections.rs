@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use elide_runtime::PendingReport;
 use elide_runtime::elide::audit::AuditDigest;
+use elide_runtime::elide::content::HiddenContentPolicy;
 use elide_runtime::elide::report::Artifacts;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::DocumentContext;
@@ -35,11 +36,11 @@ use nvisy_postgres::types::{
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn, PgConnection};
 use uuid::Uuid;
 
-use crate::domain::detection_decisions;
 use crate::domain::input::{CreateDetectionInput, DerivedPolicyInput, DetectionSourceInput};
 use crate::domain::json::{encode, policy_to_run};
 use crate::domain::output::{CreatedDetection, FoundDetection, WithPolicies};
 use crate::domain::workspace_policies::resolve_derived_policy;
+use crate::domain::{WorkspaceSettings, detection_decisions};
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
 use crate::service::{ArtifactReader, DetectionQueue, event, recorded_digest};
@@ -65,6 +66,9 @@ struct CommitDetection {
     new_detection: NewWorkspaceDetection,
     /// Effective document scope for the analysis job.
     scope: Option<DocumentContext>,
+    /// What becomes of the document's hidden content: the request's policy, or
+    /// else its workspace's.
+    hidden_content: HiddenContentPolicy,
     /// Policies the analysis job resolves.
     policies: CommitPolicies,
 }
@@ -168,6 +172,16 @@ impl WorkspaceDetectionService {
             DetectionSourceInput::Labels(derived) => CommitPolicies::Derived(derived),
         };
 
+        // A request that sets no hidden-content policy runs under its workspace's.
+        let hidden_content = match input.hidden_content {
+            Some(policy) => policy,
+            None => {
+                WorkspaceSettings::load(&mut conn, workspace_id)
+                    .await?
+                    .hidden_content
+            }
+        };
+
         let retention_override = input.retention_override.map(|over| Json::encode(&over));
         let new_detection = NewWorkspaceDetection {
             workspace_id,
@@ -187,6 +201,7 @@ impl WorkspaceDetectionService {
                     workspace_id,
                     new_detection,
                     scope: input.scope,
+                    hidden_content,
                     policies,
                 },
             )
@@ -604,6 +619,7 @@ impl WorkspaceDetectionService {
                 workspace_id: detection.workspace_id,
                 detection_id: detection_row.id,
                 scope: detection.scope,
+                hidden_content: detection.hidden_content,
                 policy_ids,
             };
             conn.insert_outbox(NewWorkspaceDetectionJob {

@@ -36,10 +36,10 @@ pub use json::{
     DetectionCompletedParams, DetectionFailedParams, DetectionMetadata, DocumentActivityParams,
     EPHEMERAL_WINDOW_HOURS, InvalidHeader, InviteActivityParams, Json, MAX_RETENTION_DAYS,
     MemberActivityParams, MemberJoinedParams, NotificationPayload, PolicyActivityParams,
-    ProviderActivityParams, RasterPolicy, RedactionActivityParams, RedactionCreatedParams,
-    Retention, RetentionOverride, RetentionScope, RetentionSettings, ReviewActivityParams,
-    ReviewAssignedParams, ReviewCommentActivityParams, ReviewSettings, WebhookActivityParams,
-    WebhookHeaders, WorkspaceActivityParams, WorkspaceMetadata, WorkspaceSettings,
+    ProviderActivityParams, RedactionActivityParams, RedactionCreatedParams, Retention,
+    RetentionOverride, RetentionScope, ReviewActivityParams, ReviewAssignedParams,
+    ReviewCommentActivityParams, WebhookActivityParams, WebhookHeaders, WorkspaceActivityParams,
+    WorkspaceMetadata,
 };
 pub use pagination::{Cursor, CursorKey, CursorPage, CursorPagination, TimeCursor};
 pub(crate) use pagination::{keyset, total};

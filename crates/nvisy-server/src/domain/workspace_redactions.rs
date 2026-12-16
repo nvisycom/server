@@ -5,7 +5,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use elide_runtime::AnonymizeRequest;
-use elide_runtime::certificate::{CertificateApproval, DocumentCertificate, HistoryEvent};
+use elide_runtime::certificate::{Certificate, CertificateApproval, HistoryEvent};
 use elide_runtime::elide::entity::LabelRef;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::KeyConfig;
@@ -18,11 +18,10 @@ use nvisy_postgres::model::{
 use nvisy_postgres::query::{
     AccountRepository, DetectionEditRepository, RedactionReviewState, WorkspaceBlobRepository,
     WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspaceRedactionRepository,
-    WorkspaceRepository, WorkspaceReviewRepository,
+    WorkspaceReviewRepository,
 };
 use nvisy_postgres::types::{
-    CursorPage, CursorPagination, DocumentKind, RedactionFilter, ReviewSettings, TimeCursor,
-    WithAccountRef,
+    CursorPage, CursorPagination, DocumentKind, RedactionFilter, TimeCursor, WithAccountRef,
 };
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
@@ -30,7 +29,9 @@ use uuid::Uuid;
 use crate::domain::output::{
     CertificateAction, CertificatePdf, CertificateProof, RedactionCertificate, RedactionReport,
 };
-use crate::domain::{WorkspaceDetectionService, detection_decisions};
+use crate::domain::{
+    ReviewSettings, WorkspaceDetectionService, WorkspaceSettings, detection_decisions,
+};
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
 use crate::service::{
@@ -247,7 +248,7 @@ impl WorkspaceRedactionService {
         // are reclaimed so no orphaned bytes accrue. Retention comes from the
         // detection's snapshotted override (the run's own retention), so re-redacting
         // reflects what the detection ran under.
-        let retention = workspace.settings.or_default().retention;
+        let retention = WorkspaceSettings::of(workspace).retention;
         // The detection's snapshotted override, decoded to an owned value borrowed by
         // both staging calls below.
         let retention_override = inputs
@@ -651,7 +652,9 @@ impl WorkspaceRedactionService {
     /// - A database error if a connection or a query fails.
     pub async fn check_download(&self, workspace_id: Uuid, document_id: Uuid) -> Result<()> {
         let mut conn = self.postgres.get_connection().await?;
-        let settings = review_settings(&mut conn, workspace_id).await?;
+        let settings = WorkspaceSettings::load(&mut conn, workspace_id)
+            .await?
+            .review;
         match release_hold(&mut conn, workspace_id, settings, document_id).await? {
             None => Ok(()),
             Some(hold) => Err(ErrorKind::Forbidden.with_message(hold)),
@@ -664,7 +667,7 @@ impl WorkspaceRedactionService {
         &self,
         workspace_id: Uuid,
         redaction_id: Uuid,
-    ) -> Result<(WorkspaceRedaction, DocumentCertificate)> {
+    ) -> Result<(WorkspaceRedaction, Certificate)> {
         let (redaction, blob) = {
             let mut conn = self.postgres.get_connection().await?;
             let redaction = find_redaction(&mut conn, workspace_id, redaction_id).await?;
@@ -686,7 +689,7 @@ async fn review_of(
     workspace_id: Uuid,
     redaction: &WorkspaceRedaction,
 ) -> Result<(CertificateApproval, Vec<WorkspaceReviewApproval>)> {
-    let settings = review_settings(conn, workspace_id).await?;
+    let settings = WorkspaceSettings::load(conn, workspace_id).await?.review;
     let state = conn.redaction_review_state(redaction).await?;
     Ok((approval(&state, settings), state.approvals))
 }
@@ -770,20 +773,6 @@ async fn release_hold(
             Some("This workspace releases a redacted file only once a review approves it")
         }
     })
-}
-
-/// A workspace's review settings.
-pub(crate) async fn review_settings(
-    conn: &mut PgConn,
-    workspace_id: Uuid,
-) -> Result<ReviewSettings> {
-    Ok(conn
-        .find_workspace_by_id(workspace_id)
-        .await?
-        .ok_or_else(|| Error::not_found(Resource::Workspace))?
-        .settings
-        .or_default()
-        .review)
 }
 
 /// Where a redaction stands in the review its workspace's `settings` ask

@@ -163,13 +163,14 @@ fn get_redaction_certificate_docs(op: TransformOperation) -> TransformOperation 
         .description(
             "Returns the certificate the redaction was issued with: what it withheld and what it \
              left visible, and why; the files it read and wrote by digest; the policies it ran \
-             under; and each reviewer decision behind it. Its `redaction.digest` matches the \
-             redaction's applied report. `status` is where it stands now, as its PDF and its \
+             under; and each reviewer decision behind it. Its `report` names the applied report \
+             it was read from by `id` and `digest`, which matches the redaction's applied report. \
+             `status` is where it stands now, as its PDF and its \
              verification show it: `superseded` once a review approved another redaction of the \
              document after this one was made, `complete` once a review approved this one, \
              `needs_review` while a review of the document is open or the workspace requires one, \
              and otherwise `needs_review` only if a finding was left visible because no rule \
-             matched it. `approval` is the review state `status` follows (`approved`, `pending`, \
+             matched it (disclosed as `unchosen`). `approval` is the review state `status` follows (`approved`, `pending`, \
              `untracked`, or `superseded`), which tells an approved release from one nothing was \
              left to check. `activity` is everything that happened to the file, as the PDF prints \
              it: the upload and the detection, which the certificate does not record, each \

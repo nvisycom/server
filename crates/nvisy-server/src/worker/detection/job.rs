@@ -8,6 +8,7 @@
 
 use std::fmt::Display;
 
+use elide_runtime::elide::content::HiddenContentPolicy;
 use elide_runtime::provider::DocumentContext;
 use nvisy_nats::stream::{BroadcastStream, BroadcastTopic};
 use nvisy_postgres::types::{DetectionId, DetectionStatus};
@@ -25,8 +26,9 @@ pub type DetectionStream = nvisy_nats::stream::DetectionStream<DetectionJob>;
 ///
 /// Published to the `DetectionStream` work-queue by the create-detection handler
 /// and consumed by the [`DetectionWorker`]. The worker re-loads the detection and
-/// its input file; the caller-supplied per-request scope and the policy ids it runs
-/// against — neither persisted on the detection — travel on the job.
+/// its input file; the caller-supplied per-request scope, hidden-content policy,
+/// and the policy ids it runs against — none persisted on the detection — travel
+/// on the job.
 ///
 /// [`DetectionWorker`]: super::DetectionWorker
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +40,9 @@ pub struct DetectionJob {
     /// Caller-supplied per-request scope override, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<DocumentContext>,
+    /// What becomes of the document's hidden content.
+    #[serde(default)]
+    pub hidden_content: HiddenContentPolicy,
     /// The policy ids the detection runs against.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy_ids: Vec<Uuid>,

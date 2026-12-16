@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use axum::http::{HeaderValue, StatusCode, header};
-use axum_test::multipart::{MultipartForm, Part};
+use axum_test::multipart::Part;
 use elide_runtime::elide::entity::LabelRef;
 use elide_runtime::elide::modality::text::Text;
 use elide_runtime::review::{Edit, EditSet, Retag, Suppress};
@@ -20,57 +20,21 @@ const CONTENT: &[u8] = b"Contact jane@example.com today.";
 
 /// Uploads a text document holding one email address and returns its id.
 async fn upload(app: &TestApp, workspace: Uuid, actor: &Actor) -> String {
-    let form = MultipartForm::new().add_part(
-        "file",
-        Part::bytes(CONTENT.to_vec())
-            .file_name("contact.txt")
-            .mime_type("text/plain"),
-    );
-    let response = app
-        .server()
-        .post(&format!("/workspaces/{workspace}/documents"))
-        .authorization_bearer(&actor.jwt)
-        .multipart(form)
-        .await;
-    response.assert_status_success();
-    let uploaded: Value = response.json();
-    uploaded[0]["id"]
-        .as_str()
-        .expect("the document id")
-        .to_owned()
+    let file = Part::bytes(CONTENT.to_vec())
+        .file_name("contact.txt")
+        .mime_type("text/plain");
+    app.upload_document(workspace, actor, file).await
 }
 
 /// Detects email addresses in `document` and waits for the analysis, returning
 /// the detection's path.
 async fn detect(app: &TestApp, workspace: Uuid, actor: &Actor, document: &str) -> String {
-    let response = app
-        .server()
-        .post(&format!("/workspaces/{workspace}/detections"))
-        .authorization_bearer(&actor.jwt)
-        .json(&json!({
-            "documentId": document,
-            "source": "labels",
-            "labels": ["email_address"],
-        }))
-        .await;
-    response.assert_status_success();
-    let detection: Value = response.json();
-    let id = detection["id"].as_str().expect("the detection id");
-    let path = format!("/workspaces/{workspace}/detections/{id}");
-    for _ in 0..120 {
-        let detection: Value = app
-            .server()
-            .get(&path)
-            .authorization_bearer(&actor.jwt)
-            .await
-            .json();
-        match detection["status"].as_str() {
-            Some("complete") => return path,
-            Some("failed") => panic!("the detection failed: {}", detection["error"]),
-            _ => tokio::time::sleep(Duration::from_millis(250)).await,
-        }
-    }
-    panic!("the detection did not complete");
+    let request = json!({
+        "documentId": document,
+        "source": "labels",
+        "labels": ["email_address"],
+    });
+    app.detect(workspace, actor, &request).await
 }
 
 /// Replaces the detection's edits with `edits`, as `actor`.
@@ -312,9 +276,9 @@ async fn the_certificate_names_its_accounts_and_verifies_by_reference() {
 
     // It vouches for the report the redaction applied, under the account that
     // redacted, and resolves that account and each reviewer.
-    assert_eq!(certificate["redaction"]["report"], report);
+    assert_eq!(certificate["report"]["id"], report);
     assert_eq!(certificate["redacted_by"], owner.account_id.to_string());
-    let deciders: HashSet<String> = certificate["redaction"]["decisions"]
+    let deciders: HashSet<String> = certificate["decisions"]
         .as_array()
         .expect("the reviewer decisions")
         .iter()
