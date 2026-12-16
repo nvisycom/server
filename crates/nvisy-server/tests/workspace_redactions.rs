@@ -677,17 +677,27 @@ async fn one_entity_comes_with_its_trail() {
     assert_eq!(found["entity"]["id"], entity.to_string(), "{found:#?}");
     assert!(found["entity"].get("audit").is_some(), "{found:#?}");
 
-    // The entity's copy is as current as the list's.
+    // The entity's cached copy stays current.
     app.server()
         .get(&format!("{path}/entities/{entity}"))
         .authorization_bearer(&owner.jwt)
-        .add_header(header::IF_NONE_MATCH, etag)
+        .add_header(header::IF_NONE_MATCH, etag.clone())
         .await
         .assert_status(StatusCode::NOT_MODIFIED);
 
+    // The list's tag cannot stand in for an entity: an unknown one is a 404
+    // even when the request sends it.
+    let report_tag = app
+        .server()
+        .get(&format!("{path}/entities"))
+        .authorization_bearer(&owner.jwt)
+        .await
+        .header(header::ETAG);
+    assert_ne!(report_tag, etag);
     app.server()
         .get(&format!("{path}/entities/{}", Uuid::new_v4()))
         .authorization_bearer(&owner.jwt)
+        .add_header(header::IF_NONE_MATCH, report_tag)
         .await
         .assert_status(StatusCode::NOT_FOUND);
 }
