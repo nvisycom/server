@@ -1,5 +1,6 @@
 //! Detection request types (detect and redact).
 
+use elide_runtime::elide::content::HiddenContentPolicy;
 use elide_runtime::elide::entity::{LabelCatalog, LabelRef};
 use elide_runtime::provider::DocumentContext;
 use elide_runtime::review::EditSet;
@@ -138,6 +139,17 @@ pub struct CreateWorkspaceDetection {
     /// Per-document scope (languages, jurisdictions, document labels).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<DocumentContext>,
+    /// What becomes of the document's hidden content (properties, comments,
+    /// tracked changes, thumbnails, …): each kind `strip`ped at decode,
+    /// `scan`ned like the body, or `flag`ged for a reviewer to decide on.
+    ///
+    /// Absent, the workspace's `hiddenContent` setting applies. A policy given
+    /// replaces it whole: a kind the policy does not name takes its `default`,
+    /// which is `strip` when unset, so `{}` strips all hidden content. Content a
+    /// format cannot keep, and anything that runs, signs, or holds a credential,
+    /// is stripped whatever is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_content: Option<HiddenContentPolicy>,
     /// Retention override for the outputs this detection produces. Absent falls
     /// back to the workspace retention baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,6 +162,7 @@ impl From<CreateWorkspaceDetection> for CreateDetectionInput {
             document_id: request.document_id,
             source: request.source.into(),
             scope: request.scope,
+            hidden_content: request.hidden_content,
             retention_override: request.retention_override,
         }
     }

@@ -1,7 +1,7 @@
 //! A typed `JSONB` column.
 //!
 //! [`Json<T>`] maps to Postgres `JSONB` and is parameterized by the value type
-//! `T` it holds, so a column reads as `Json<WorkspaceSettings>` or
+//! `T` it holds, so a column reads as `Json<WorkspaceMetadata>` or
 //! `Json<NotificationPayload>` rather than a bare `Value`. Writes go through
 //! [`encode`](Json::encode); reads pick a policy for what to do with a blob that
 //! does not match `T`:
@@ -76,6 +76,16 @@ impl<T> Json<T> {
             value,
             _marker: PhantomData,
         }
+    }
+
+    /// The same stored value, read as a `U`.
+    ///
+    /// For a column whose value type lives in a crate the data layer does not
+    /// depend on: the model holds it as `Json<serde_json::Value>`, and the crate
+    /// that owns the type reads it through this.
+    #[must_use]
+    pub fn cast<U>(self) -> Json<U> {
+        Json::from_raw(self.value)
     }
 
     /// The raw stored value.

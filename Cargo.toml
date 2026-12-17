@@ -54,7 +54,7 @@ debug = true
 # See for more details: https://github.com/rust-lang/cargo/issues/11329
 
 # Elide crates
-elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "c3c5bdc79cd5fb951751d900422c2a227ed0d23e", default-features = false, features = [] }
+elide-runtime = { git = "https://github.com/nvisycom/elide-runtime", rev = "c8c156c25d4632b3b42df9abb30cbf97b5d87dec", default-features = false, features = [] }
 
 # Internal crates
 nvisy-core = { path = "./crates/nvisy-core", version = "0.1.0" }

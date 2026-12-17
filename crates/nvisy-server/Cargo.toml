@@ -155,6 +155,9 @@ ipnet = { workspace = true, features = [] }
 url = { workspace = true, features = [] }
 
 [dev-dependencies]
+# Elide crates
+elide-runtime = { workspace = true, features = ["test-util"] }
+
 # Internal crates
 nvisy-nats = { workspace = true, features = [] }
 nvisy-postgres = { workspace = true, features = ["schema", "test_util"] }

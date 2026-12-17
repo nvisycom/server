@@ -12,6 +12,7 @@ use nvisy_s3::{BlobStore, Bucket, DocumentKey};
 use tokio_util::io::StreamReader;
 use uuid::Uuid;
 
+use crate::domain::WorkspaceSettings;
 use crate::response::{ErrorKind, Result};
 use crate::service::{CryptoService, EngineService, HashingReader, LimitedReader};
 
@@ -38,7 +39,7 @@ impl UploadTarget {
     /// the server-wide per-document `hard_limit`.
     #[must_use]
     pub fn new(workspace: &Workspace, account_id: Uuid, hard_limit: u64) -> Self {
-        let settings = workspace.settings.or_default();
+        let settings = WorkspaceSettings::of(workspace);
         Self {
             workspace_id: workspace.id,
             account_id,

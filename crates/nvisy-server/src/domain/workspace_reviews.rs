@@ -18,16 +18,17 @@ use nvisy_postgres::model::{
 use nvisy_postgres::query::{
     OutboxRepository, ReviewDetails, StatusOutcome, TimelineCursor, TimelineEntry,
     WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspaceMemberRepository,
-    WorkspaceRedactionRepository, WorkspaceRepository, WorkspaceReviewCommentRepository,
-    WorkspaceReviewEventRepository, WorkspaceReviewRepository,
+    WorkspaceRedactionRepository, WorkspaceReviewCommentRepository, WorkspaceReviewEventRepository,
+    WorkspaceReviewRepository,
 };
 use nvisy_postgres::types::{
-    AccountRefRow, CursorPage, CursorPagination, DocumentReviewFilter, Handle, ReviewSettings,
-    ReviewStatus, TimeCursor, WithAccountRef,
+    AccountRefRow, CursorPage, CursorPagination, DocumentReviewFilter, Handle, ReviewStatus,
+    TimeCursor, WithAccountRef,
 };
 use nvisy_postgres::{ASSISTANT_ACCOUNT_ID, ASSISTANT_HANDLE, AsyncConnection, PgClient, PgConn};
 use uuid::Uuid;
 
+use crate::domain::WorkspaceSettings;
 use crate::domain::json::encode;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
@@ -480,7 +481,9 @@ impl WorkspaceReviewService {
                 .with_message("Only an assigned reviewer can approve this review"));
         }
 
-        let policy = Self::review_settings(&mut conn, workspace_id).await?;
+        let policy = WorkspaceSettings::load(&mut conn, workspace_id)
+            .await?
+            .review;
         if !policy.author_can_approve && review.author_account_id == origin.account_id {
             return Err(ErrorKind::Forbidden
                 .with_message("The author of a review cannot approve it in this workspace"));
@@ -657,8 +660,9 @@ impl WorkspaceReviewService {
         let document = review_document(&mut conn, &review).await?;
         // Removing an approved assignee can drop the review below quorum, so the repo
         // reconciles the status under its lock against the workspace's required count.
-        let required = Self::review_settings(&mut conn, origin.workspace_id)
+        let required = WorkspaceSettings::load(&mut conn, origin.workspace_id)
             .await?
+            .review
             .required_approvals();
 
         let updated = conn
@@ -685,17 +689,6 @@ impl WorkspaceReviewService {
 
         tracing::info!(target: TRACING_TARGET, "Reviewer unassigned");
         Ok(updated)
-    }
-
-    /// Loads a workspace's review approval policy from its settings, falling back to
-    /// the defaults (single approver, author allowed) when the workspace or its
-    /// settings cannot be read as expected.
-    async fn review_settings(conn: &mut PgConn, workspace_id: Uuid) -> Result<ReviewSettings> {
-        let workspace = conn
-            .find_workspace_by_id(workspace_id)
-            .await?
-            .ok_or_else(|| Error::not_found(Resource::Workspace))?;
-        Ok(workspace.settings.or_default().review)
     }
 }
 

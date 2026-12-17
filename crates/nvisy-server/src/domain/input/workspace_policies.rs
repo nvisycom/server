@@ -1,8 +1,8 @@
 //! Policy service inputs.
 
-use elide_runtime::elide::entity::LabelRef;
+use elide_runtime::elide::entity::{LabelRef, builtins};
 use elide_runtime::governance::policy::{LabelScope, Policy, PolicyRule, TemplateOrigin};
-use elide_runtime::governance::redaction::{ModalityRedactions, TextRedaction};
+use elide_runtime::governance::redaction::Fallback;
 use elide_runtime::template::PolicyTemplate;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -19,8 +19,9 @@ pub struct PolicyDraftInput {
     pub scopes: Vec<LabelScope>,
     /// Ordered rules. First match wins within this policy.
     pub rules: Vec<PolicyRule>,
-    /// Per-policy catch-all, fired when no rule matched.
-    pub fallback: Option<ModalityRedactions>,
+    /// What happens, in every modality, to what the policy scopes and no rule
+    /// claimed.
+    pub fallback: Fallback,
 }
 
 impl PolicyDraftInput {
@@ -70,8 +71,10 @@ impl PolicyBodyInput {
     }
 }
 
-/// A derived policy: a bare list of built-in labels, each removed. Minted (or
-/// reused) when a detection runs over labels rather than named policies.
+/// A derived policy: a bare list of built-in labels, each removed in every
+/// modality, plus `unresolved`, the label a reviewer's addition carries until
+/// it is given another. Minted (or reused) when a detection runs over labels
+/// rather than named policies.
 #[derive(Clone)]
 pub struct DerivedPolicyInput {
     /// The built-in labels to detect and remove.
@@ -79,38 +82,50 @@ pub struct DerivedPolicyInput {
 }
 
 impl DerivedPolicyInput {
-    /// The content-address hash of the label set.
+    /// The content-address hash of the definition these labels derive.
     ///
-    /// A derived policy is identified by its label set (every derived policy
-    /// removes, so the action is not part of the identity). Labels are sorted and
-    /// deduplicated so the same set hashes equally regardless of order, letting an
-    /// identical derived policy be reused rather than duplicated. The minted
-    /// definition `id` is not part of the hash.
+    /// It is SHA-256 over the definition's JSON, without the `id` and name a
+    /// minted policy is given. Labels are sorted and deduplicated first, so the
+    /// same set hashes equally in any order and an identical derived policy is
+    /// reused rather than duplicated. A change to what a derived policy does
+    /// changes the hash, so a policy derived before it is never reused for one
+    /// derived after.
+    ///
+    /// # Panics
+    ///
+    /// If the definition does not serialize to JSON, which a policy always does.
+    #[must_use]
     pub fn content_hash(&self) -> Vec<u8> {
-        let mut ids: Vec<&str> = self.labels.iter().map(String::as_str).collect();
-        ids.sort_unstable();
-        ids.dedup();
-
-        let mut hasher = Sha256::new();
-        for id in ids {
-            hasher.update(u32::try_from(id.len()).unwrap_or(u32::MAX).to_le_bytes());
-            hasher.update(id.as_bytes());
-        }
-        hasher.finalize().to_vec()
+        let definition = self.definition(Uuid::nil(), "");
+        let json = serde_json::to_vec(&definition).expect("a policy serializes to JSON");
+        Sha256::digest(json).to_vec()
     }
 
-    /// Builds the degenerate definition a derived policy holds — one scope over
-    /// the labels, each removed — under `name`, with a fresh `id`.
+    /// Builds the definition a derived policy holds, one scope over the labels,
+    /// each removed, under `name`, with a fresh `id`.
+    #[must_use]
     pub fn into_definition(self, name: &str) -> Policy {
-        let refs = self.labels.into_iter().map(LabelRef::new);
+        self.definition(Uuid::now_v7(), name)
+    }
+
+    /// The definition these labels derive, as `id` named `name`.
+    fn definition(&self, id: Uuid, name: &str) -> Policy {
+        let unresolved = LabelRef::from(&*builtins::UNRESOLVED);
+        let mut labels: Vec<&str> = self.labels.iter().map(String::as_str).collect();
+        labels.push(unresolved.as_str());
+        labels.sort_unstable();
+        labels.dedup();
         Policy {
-            id: Uuid::now_v7(),
-            name: name.into(),
+            id,
+            name: name.to_owned().into(),
             description: None,
             template: None,
-            scopes: vec![LabelScope::new(name.to_owned(), refs)],
+            scopes: vec![LabelScope::new(
+                name.to_owned(),
+                labels.into_iter().map(LabelRef::new),
+            )],
             rules: Vec::new(),
-            fallback: Some(ModalityRedactions::text(TextRedaction::Remove)),
+            fallback: Fallback::default(),
         }
     }
 }
@@ -139,12 +154,18 @@ pub struct UpdatePolicyInput {
 
 #[cfg(test)]
 mod tests {
+    use elide_runtime::governance::redaction::TextRedaction;
+
     use super::*;
 
     #[test]
-    fn derived_policy_removes_the_picked_labels() {
+    fn derived_policy_removes_the_picked_labels_in_every_modality() {
         let body = DerivedPolicyInput {
-            labels: vec!["person_name".to_owned(), "email_address".to_owned()],
+            labels: vec![
+                "person_name".to_owned(),
+                "email_address".to_owned(),
+                "person_name".to_owned(),
+            ],
         };
 
         let definition = body.into_definition("d-abc123");
@@ -156,11 +177,8 @@ mod tests {
             .iter()
             .map(LabelRef::as_str)
             .collect();
-        assert_eq!(labels, vec!["person_name", "email_address"]);
-        assert!(matches!(
-            definition.fallback.as_ref().and_then(|f| f.text.as_ref()),
-            Some(TextRedaction::Remove)
-        ));
+        assert_eq!(labels, vec!["email_address", "person_name", "unresolved"]);
+        assert_eq!(definition.fallback, Fallback::default());
     }
 
     #[test]
@@ -177,5 +195,20 @@ mod tests {
             labels: vec!["ip_address".to_owned()],
         };
         assert_ne!(a.content_hash(), different.content_hash());
+    }
+
+    /// The hash covers the action, so a policy derived when labels were
+    /// removed only from text and cells is not reused for these labels now.
+    #[test]
+    fn derived_hash_covers_the_action() {
+        let body = DerivedPolicyInput {
+            labels: vec!["email_address".to_owned()],
+        };
+        let text_only = Policy {
+            fallback: Fallback::keep().with_text_and_cells(TextRedaction::Remove),
+            ..body.definition(Uuid::nil(), "")
+        };
+        let text_only = serde_json::to_vec(&text_only).expect("a policy serializes");
+        assert_ne!(body.content_hash(), Sha256::digest(text_only).to_vec());
     }
 }

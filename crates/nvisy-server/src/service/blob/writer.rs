@@ -4,16 +4,17 @@ use std::io::Cursor;
 
 use bytes::Bytes;
 use elide_runtime::PendingReport;
-use elide_runtime::certificate::DocumentCertificate;
+use elide_runtime::certificate::Certificate;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use nvisy_postgres::model::{NewBlob, WorkspaceDocument};
-use nvisy_postgres::types::{Retention, RetentionOverride, RetentionScope, RetentionSettings};
+use nvisy_postgres::types::{Retention, RetentionOverride, RetentionScope};
 use nvisy_s3::{DocumentKey, IntermediateKey, ObjectKey, ReportKey};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::delete_object;
+use crate::domain::RetentionSettings;
 use crate::response::{Error, ErrorKind, Result};
 use crate::service::{CryptoService, Infra};
 
@@ -125,7 +126,7 @@ impl ArtifactWriter {
         .await
     }
 
-    /// Encrypts a redaction's [`DocumentCertificate`], writes it to the reports bucket,
+    /// Encrypts a redaction's [`Certificate`], writes it to the reports bucket,
     /// and builds the [`StagedBlob`] that will hold it, under the reports
     /// retention scope it shares with the applied report it vouches for.
     ///
@@ -144,7 +145,7 @@ impl ArtifactWriter {
         workspace_id: Uuid,
         retention_override: Option<&RetentionOverride>,
         workspace_settings: &RetentionSettings,
-        certificate: &DocumentCertificate,
+        certificate: &Certificate,
     ) -> Result<StagedBlob> {
         self.stage_in_reports(
             workspace_id,

@@ -1,5 +1,6 @@
 //! Detection service inputs.
 
+use elide_runtime::elide::content::HiddenContentPolicy;
 use elide_runtime::provider::DocumentContext;
 use nvisy_postgres::types::RetentionOverride;
 use uuid::Uuid;
@@ -25,6 +26,9 @@ pub struct CreateDetectionInput {
     pub source: DetectionSourceInput,
     /// Per-document scope for the run.
     pub scope: Option<DocumentContext>,
+    /// What becomes of the document's hidden content, or `None` for its
+    /// workspace's policy.
+    pub hidden_content: Option<HiddenContentPolicy>,
     /// Retention override for the outputs this detection produces.
     pub retention_override: Option<RetentionOverride>,
 }

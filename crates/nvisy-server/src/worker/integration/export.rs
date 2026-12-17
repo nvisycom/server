@@ -27,7 +27,7 @@ use super::connector::Connector;
 use super::count_transferred;
 use super::file_source::FileSource;
 use super::naming::{export_key, mime_from_extension};
-use crate::domain::review_settings;
+use crate::domain::WorkspaceSettings;
 use crate::response::{ErrorKind, Result};
 use crate::service::{ConnectionConfig, CryptoService, Infra};
 
@@ -51,7 +51,11 @@ async fn released(
     workspace_id: Uuid,
     files: Vec<DocumentWithBlob>,
 ) -> Result<Vec<DocumentWithBlob>> {
-    if !review_settings(conn, workspace_id).await?.gate_downloads {
+    if !WorkspaceSettings::load(conn, workspace_id)
+        .await?
+        .review
+        .gate_downloads
+    {
         return Ok(files);
     }
     let redacted: Vec<Uuid> = files
@@ -263,8 +267,9 @@ impl Exporter {
         // may have replaced this file, so it is checked again as it leaves.
         if document.kind == DocumentKind::Redacted {
             let mut conn = self.infra.postgres.get_connection().await?;
-            if review_settings(&mut conn, connection.workspace_id)
+            if WorkspaceSettings::load(&mut conn, connection.workspace_id)
                 .await?
+                .review
                 .gate_downloads
                 && conn
                     .list_approved_outputs(connection.workspace_id, &[document.id])

@@ -3,11 +3,12 @@
 //! The document-list filter (`?modality=text|tabular|image|audio`) groups
 //! formats into four coarse, user-facing buckets. This grouping is a
 //! presentation concern the server owns, not a fact read from the engine: a
-//! format no longer has "a modality" upstream — a `.docx` decodes to a text body
-//! plus a metadata part, a `.jpg` to image pixels plus an exif part, a `.pdf` is
-//! a container of parts — so a part's modality is only knowable by decoding the
-//! bytes. A list filter must not decode every file, so the server buckets by the
-//! format's stable identifier instead.
+//! format has no single modality upstream — a `.docx` decodes to a text body
+//! plus hidden content (properties, comments, revisions), a `.jpg` to image
+//! pixels plus its exif properties, a `.pdf` is a container of parts — so a
+//! part's modality is only knowable by decoding the bytes. A list filter must
+//! not decode every file, so the server buckets by the format's stable
+//! identifier instead.
 //!
 //! The bucket is keyed off the format's namespace segment
 //! (`elide.<segment>.<name>`), which is stable; the matching extensions are read
