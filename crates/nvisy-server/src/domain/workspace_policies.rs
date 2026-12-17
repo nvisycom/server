@@ -5,6 +5,8 @@
 //! split, and derived-policy immutability — in one place, factored out of the handler
 //! so they can be reasoned about (and tested) independently of the HTTP flow.
 
+use elide_runtime::governance::compile_catalog;
+use elide_runtime::governance::policy::Policy;
 use nvisy_postgres::model::{NewWorkspacePolicy, WorkspacePolicy, WorkspacePolicyVersion};
 use nvisy_postgres::query::{
     DerivedPolicy, PolicyWithVersion, WorkspacePolicyRepository, WorkspacePolicyVersionRepository,
@@ -47,6 +49,7 @@ impl WorkspacePolicyService {
     ///
     /// # Errors
     ///
+    /// - `BadRequest` if the engine would refuse to run the policy.
     /// - `InternalServerError` if the policy definition cannot be serialized.
     /// - A database error if the query fails.
     pub async fn create(
@@ -56,6 +59,7 @@ impl WorkspacePolicyService {
     ) -> Result<PolicyWithVersion> {
         let mut conn = self.postgres.get_connection().await?;
         let definition = input.body.into_definition();
+        check_runnable(&definition)?;
         let display_name = input
             .display_name
             .unwrap_or_else(|| definition.name.to_string());
@@ -140,7 +144,8 @@ impl WorkspacePolicyService {
     ///
     /// - `NotFound` if the policy does not exist in the workspace or has no current
     ///   version.
-    /// - `BadRequest` if the policy is a derived policy (immutable).
+    /// - `BadRequest` if the policy is a derived policy (immutable), or the
+    ///   engine would refuse to run the new definition.
     /// - `InternalServerError` if the stored definition is malformed or the new
     ///   definition cannot be serialized.
     /// - A database error if the query fails.
@@ -170,6 +175,7 @@ impl WorkspacePolicyService {
             Some(draft) => {
                 let template = parse_policy_definition(current.id, current.definition)?.template;
                 let definition = draft.into_definition(template);
+                check_runnable(&definition)?;
                 Some(encode(&definition, "policy definition")?)
             }
             None => None,
@@ -321,6 +327,17 @@ async fn current_version(
         .ok_or_else(|| Error::not_found(Resource::PolicyVersion))
 }
 
+/// Checks that the engine would run `definition`, as a detection compiles it.
+///
+/// A policy the engine refuses, one scoping no labels or naming a label it does
+/// not know, is refused here with the engine's reason, rather than stored to
+/// fail every detection that runs it.
+fn check_runnable(definition: &Policy) -> Result<()> {
+    compile_catalog(std::slice::from_ref(definition), &[])
+        .map(drop)
+        .map_err(|err| ErrorKind::BadRequest.with_message(format!("The policy cannot run: {err}")))
+}
+
 /// The stored name for a derived policy, e.g. `1f0a3c8b9d2e4a5b6c7d8e9f`.
 ///
 /// A derived policy is identified by its label set, not a human-authored title, so
@@ -410,6 +427,9 @@ pub(crate) async fn resolve_derived_policy(
 
 #[cfg(test)]
 mod tests {
+    use elide_runtime::elide::entity::LabelRef;
+    use elide_runtime::governance::policy::LabelScope;
+    use elide_runtime::governance::redaction::Fallback;
     use nvisy_postgres::test_util::TestDatabase;
 
     use super::*;
@@ -428,9 +448,12 @@ mod tests {
                 definition: Box::new(PolicyDraftInput {
                     name: name.to_owned(),
                     description: None,
-                    scopes: Vec::new(),
+                    scopes: vec![LabelScope::new(
+                        "contacts",
+                        [LabelRef::new("email_address")],
+                    )],
                     rules: Vec::new(),
-                    fallback: None,
+                    fallback: Fallback::default(),
                 }),
             },
         }
@@ -529,9 +552,12 @@ mod tests {
             definition: Some(PolicyDraftInput {
                 name: "Edited".to_owned(),
                 description: None,
-                scopes: Vec::new(),
+                scopes: vec![LabelScope::new(
+                    "contacts",
+                    [LabelRef::new("email_address")],
+                )],
                 rules: Vec::new(),
-                fallback: None,
+                fallback: Fallback::default(),
             }),
         };
         let err = service
@@ -569,9 +595,12 @@ mod tests {
             definition: Some(PolicyDraftInput {
                 name: "Edited".to_owned(),
                 description: None,
-                scopes: Vec::new(),
+                scopes: vec![LabelScope::new(
+                    "contacts",
+                    [LabelRef::new("email_address")],
+                )],
                 rules: Vec::new(),
-                fallback: None,
+                fallback: Fallback::default(),
             }),
         };
         let (updated, version) = service.update(origin(), created.policy.id, request).await?;

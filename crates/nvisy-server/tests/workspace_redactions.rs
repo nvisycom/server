@@ -3,13 +3,14 @@
 #![cfg(feature = "test_util")]
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::time::Duration;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum_test::multipart::Part;
-use elide_runtime::elide::entity::LabelRef;
-use elide_runtime::elide::modality::text::Text;
-use elide_runtime::review::{Edit, EditSet, Retag, Suppress};
+use elide_runtime::elide::entity::{Label, LabelCatalog, LabelRef};
+use elide_runtime::elide::modality::text::{Text, TextLocation};
+use elide_runtime::review::{Add, Edit, EditSet, Retag, Suppress};
 use nvisy_postgres::types::WorkspaceRole;
 use nvisy_server::test_util::{Actor, TestApp};
 use serde_json::{Value, json};
@@ -90,7 +91,7 @@ async fn redact_with_two_reviewers(
     // each decision has its own author.
     let relabel = Edit::Retag(Retag {
         id: entity,
-        label: Some(LabelRef::new("person_name")),
+        label: Some(LabelRef::new("unresolved")),
         location: None,
         reason: None,
     });
@@ -346,7 +347,7 @@ async fn the_certificate_names_its_accounts_and_verifies_by_reference() {
     );
     assert!(verification.get("sourceSha256").is_none());
     assert_eq!(verification["withheld"], json!({}));
-    assert_eq!(verification["disclosed"], json!({ "person_name": 1 }));
+    assert_eq!(verification["disclosed"], json!({ "unresolved": 1 }));
     app.server()
         .get("/certificates/CERT-00000001")
         .await
@@ -779,4 +780,123 @@ async fn the_certificate_names_each_policy_as_its_workspace_does() {
         expected,
         "{response:#?}"
     );
+}
+
+#[tokio::test]
+async fn a_labels_detection_redacts_a_spreadsheet() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let original = b"name,email\nJane,jane@example.com\n".to_vec();
+    let file = Part::bytes(original.clone())
+        .file_name("contacts.csv")
+        .mime_type("text/csv");
+    let document = app.upload_document(workspace, &owner, file).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+
+    let (redaction, output) = redact(&app, &path, &owner).await;
+
+    // The email address in the cell is withheld, not left unchosen.
+    let response = certificate(&app, workspace, &redaction, &owner).await;
+    let certificate = &response["certificate"];
+    let withheld = certificate["withheld"].as_array().expect("the withheld");
+    assert!(!withheld.is_empty(), "{certificate:#}");
+    let redacted = app
+        .server()
+        .get(&format!(
+            "/workspaces/{workspace}/documents/{output}/content"
+        ))
+        .authorization_bearer(&owner.jwt)
+        .await
+        .into_bytes();
+    assert_ne!(redacted.as_ref(), original.as_slice());
+    assert!(
+        !String::from_utf8_lossy(&redacted).contains("jane@example.com"),
+        "{}",
+        String::from_utf8_lossy(&redacted)
+    );
+}
+
+/// An addition of the span `at` of the uploaded text, under `label`.
+fn addition(label: &str, at: Range<usize>) -> Edit<Text> {
+    Edit::Add(Add {
+        label: LabelRef::new(label),
+        location: TextLocation::inline(at),
+        part: Vec::new(),
+        reason: None,
+    })
+}
+
+#[tokio::test]
+async fn a_reviewer_addition_is_redacted() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+
+    // "today", which no recognizer finds, added without a label of its own.
+    set_edits(&app, &path, &owner, 0, &[addition("unresolved", 25..30)]).await;
+    let (redaction, output) = redact(&app, &path, &owner).await;
+
+    let response = certificate(&app, workspace, &redaction, &owner).await;
+    let certificate = &response["certificate"];
+    let withheld = certificate["withheld"].as_array().expect("the withheld");
+    assert_eq!(withheld.len(), 2, "{certificate:#}");
+    let redacted = app
+        .server()
+        .get(&format!(
+            "/workspaces/{workspace}/documents/{output}/content"
+        ))
+        .authorization_bearer(&owner.jwt)
+        .await
+        .text();
+    assert!(!redacted.contains("today"), "{redacted}");
+}
+
+#[tokio::test]
+async fn an_addition_no_policy_scopes_is_refused() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let document = upload(&app, workspace, &owner).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+
+    // The detection scopes email addresses only.
+    let mut set = EditSet::default();
+    set.edit(addition("phone_number", 25..30));
+    app.server()
+        .patch(&path)
+        .authorization_bearer(&owner.jwt)
+        .json(&json!({ "editSetRev": 0, "edits": set }))
+        .await
+        .assert_status_bad_request();
+}
+
+#[tokio::test]
+async fn a_detection_lists_the_labels_its_policies_scope() {
+    let app = TestApp::spawn().await;
+    let _workers = app.spawn_workers();
+    let (owner, workspace) = app.workspace_owner().await;
+    let reviewer = app.member_of(workspace, WorkspaceRole::Reviewer).await;
+    let outsider = app.actor().await;
+    let document = upload(&app, workspace, &owner).await;
+    let path = detect(&app, workspace, &owner, &document).await;
+
+    let response = app
+        .server()
+        .get(&format!("{path}/labels"))
+        .authorization_bearer(&reviewer.jwt)
+        .await;
+    response.assert_status_ok();
+    let catalog: LabelCatalog = response.json();
+    let mut ids: Vec<&str> = catalog.iter().map(Label::id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["email_address", "unresolved"]);
+
+    app.server()
+        .get(&format!("{path}/labels"))
+        .authorization_bearer(&outsider.jwt)
+        .await
+        .assert_status_forbidden();
 }

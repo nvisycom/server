@@ -1,7 +1,7 @@
 //! Policy request types.
 
 use elide_runtime::governance::policy::{LabelScope, PolicyRule};
-use elide_runtime::governance::redaction::ModalityRedactions;
+use elide_runtime::governance::redaction::Fallback;
 use elide_runtime::template::PolicyTemplate;
 use garde::Validate;
 use nvisy_postgres::types::PolicyKind;
@@ -61,9 +61,10 @@ pub struct PolicyDraft {
     /// Ordered rules. First match wins within this policy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<PolicyRule>,
-    /// Per-policy catch-all, fired when no rule matched.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback: Option<ModalityRedactions>,
+    /// What happens to whatever the policy scopes that no rule claimed: one
+    /// operator for each of text, tabular, image and audio. `remove`, `cell`
+    /// with `remove`, `cover` and `cover` leave nothing in any modality.
+    pub fallback: Fallback,
 }
 
 impl From<PolicyDraft> for PolicyDraftInput {
