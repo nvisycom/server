@@ -801,14 +801,15 @@ async fn a_labels_detection_redacts_a_spreadsheet() {
     let certificate = &response["certificate"];
     let withheld = certificate["withheld"].as_array().expect("the withheld");
     assert!(!withheld.is_empty(), "{certificate:#}");
-    let redacted = app
+    let download = app
         .server()
         .get(&format!(
             "/workspaces/{workspace}/documents/{output}/content"
         ))
         .authorization_bearer(&owner.jwt)
-        .await
-        .into_bytes();
+        .await;
+    download.assert_status_ok();
+    let redacted = download.into_bytes();
     assert_ne!(redacted.as_ref(), original.as_slice());
     assert!(
         !String::from_utf8_lossy(&redacted).contains("jane@example.com"),
@@ -843,14 +844,15 @@ async fn a_reviewer_addition_is_redacted() {
     let certificate = &response["certificate"];
     let withheld = certificate["withheld"].as_array().expect("the withheld");
     assert_eq!(withheld.len(), 2, "{certificate:#}");
-    let redacted = app
+    let download = app
         .server()
         .get(&format!(
             "/workspaces/{workspace}/documents/{output}/content"
         ))
         .authorization_bearer(&owner.jwt)
-        .await
-        .text();
+        .await;
+    download.assert_status_ok();
+    let redacted = download.text();
     assert!(!redacted.contains("today"), "{redacted}");
 }
 
