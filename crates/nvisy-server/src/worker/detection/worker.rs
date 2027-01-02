@@ -13,21 +13,21 @@ use std::time::Duration;
 
 use elide_runtime::elide::codec::pdf::RasterMode;
 use elide_runtime::elide::report::Artifacts;
-use elide_runtime::provider::{CodecParams, DocumentContext, RequestContext};
+use elide_runtime::provider::{CodecParams, RequestContext};
 use nvisy_nats::stream::Settle;
 use nvisy_postgres::model::{UpdateWorkspaceDetection, WorkspaceDetection};
 use nvisy_postgres::query::{
     DetectionPolicyVersionRepository, OutboxRepository, WorkspaceBlobRepository,
     WorkspaceDetectionRepository, WorkspaceDocumentRepository, WorkspaceRepository,
 };
-use nvisy_postgres::types::{DetectionStatus, RasterPolicy, RetentionOverride, WorkspaceSettings};
+use nvisy_postgres::types::{DetectionStatus, RetentionOverride};
 use nvisy_postgres::{AsyncConnection, DieselError, Error as PgError};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::job::{DetectionJob, DetectionStream, broadcast_status};
 use super::support::{FailDetection, FailOutcome, fail_detection, resolve_policies_by_ids};
-use crate::domain::detection_decisions;
+use crate::domain::{WorkspaceSettings, detection_decisions};
 use crate::extract::SecurityContext;
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::{ArtifactReader, ArtifactWriter, EngineService, Infra, StagedBlob, event};
@@ -293,8 +293,8 @@ impl DetectionWorker {
 
             // Parse the workspace settings once; both raster mode and retention
             // read it.
-            let settings = workspace.settings.or_default();
-            let request = request_context(job.scope.clone(), raster_mode_of(&settings));
+            let settings = WorkspaceSettings::of(&workspace);
+            let request = request_context(job, settings.raster.into());
 
             // Resolve the policies the analysis runs against from the ids named on the
             // job (the detect request's policy list).
@@ -516,16 +516,6 @@ impl DetectionWorker {
     }
 }
 
-/// Maps a workspace's raster policy to the engine's per-detection
-/// page-rasterisation mode.
-fn raster_mode_of(settings: &WorkspaceSettings) -> RasterMode {
-    match settings.raster {
-        RasterPolicy::Auto => RasterMode::Auto,
-        RasterPolicy::Always => RasterMode::always(),
-        RasterPolicy::Never => RasterMode::Never,
-    }
-}
-
 /// The objects a detection staged: its report, and its intermediates when the
 /// analysis produced any.
 fn staged_outputs<'a>(
@@ -538,22 +528,22 @@ fn staged_outputs<'a>(
 /// Builds the [`RequestContext`] for one detect run.
 ///
 /// Recognition is entirely engine-owned (the built-in pattern set plus the
-/// deployment's NER/LLM lineups always run). The document context is the detect
-/// request's own. `raster_mode` is the workspace's page-rasterisation policy (always
-/// render vs. auto), carried in the codec params since it is server-derived, not
-/// caller-set. The engine records the context and codec params on the report so
-/// redaction re-decodes and re-compiles against exactly what detection used.
+/// deployment's NER/LLM lineups always run). The document context and the
+/// hidden-content policy are the detect request's own, carried on `job`.
+/// `raster_mode` is the workspace's page-rasterisation policy (always render vs.
+/// auto), carried in the codec params since it is server-derived, not
+/// caller-set. The engine records the context, codec params, and hidden-content
+/// policy on the report so redaction re-decodes and re-compiles against exactly
+/// what detection used.
 /// Deduplication and calibration are engine-owned defaults; the label catalog is
 /// derived from the run's policies at detect time. No key is set: the keyed
 /// operators (`HmacHash`, `Encrypt`) only run at redaction, with the key the
 /// redact request supplies.
-fn request_context(
-    document_context: Option<DocumentContext>,
-    raster_mode: RasterMode,
-) -> RequestContext {
+fn request_context(job: &DetectionJob, raster_mode: RasterMode) -> RequestContext {
     RequestContext::new()
-        .with_context(document_context.unwrap_or_default())
+        .with_context(job.scope.clone().unwrap_or_default())
         .with_codec(CodecParams::new().with_raster_mode(raster_mode))
+        .with_hidden_content_policy(job.hidden_content.clone())
 }
 
 /// Redelivers a job once the claim stamped at `claimed_at` has lapsed, so the

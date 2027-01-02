@@ -35,6 +35,7 @@ mod workspace_policies;
 mod workspace_providers;
 mod workspace_redactions;
 mod workspace_reviews;
+mod workspace_settings;
 mod workspace_webhooks;
 mod workspaces;
 
@@ -53,7 +54,7 @@ pub use workspace_members::WorkspaceMemberService;
 pub use workspace_policies::WorkspacePolicyService;
 pub use workspace_providers::WorkspaceProviderService;
 pub use workspace_redactions::WorkspaceRedactionService;
-pub(crate) use workspace_redactions::review_settings;
 pub use workspace_reviews::WorkspaceReviewService;
+pub use workspace_settings::{RasterPolicy, RetentionSettings, ReviewSettings, WorkspaceSettings};
 pub use workspace_webhooks::WorkspaceWebhookService;
 pub use workspaces::WorkspaceService;

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
 use derive_more::Deref;
-use elide_runtime::certificate::{CertificateApproval, DocumentCertificate, HistoryEvent};
+use elide_runtime::certificate::{Certificate, CertificateApproval, HistoryEvent};
 use elide_runtime::elide::{
     Error as EngineError, ErrorKind as EngineErrorKind, Result as EngineResult,
 };
@@ -132,7 +132,7 @@ impl EngineService {
     ///   for a QR code.
     pub async fn render_certificate<A: Clone + Display + Send + 'static>(
         &self,
-        certificate: DocumentCertificate,
+        certificate: Certificate,
         reference: CertificateReference,
         approval: CertificateApproval,
         history: Vec<HistoryEvent<A>>,

@@ -16,7 +16,10 @@
 //! [NATS]: TestNats
 //! [store]: TestBlobStore
 
+use std::time::Duration;
+
 use axum_test::TestServer;
+use axum_test::multipart::{MultipartForm, Part};
 use nvisy_nats::TestNats;
 use nvisy_postgres::PgConn;
 use nvisy_postgres::model::{Account, NewAccount, NewAccountApiToken, NewWorkspace};
@@ -25,6 +28,7 @@ use nvisy_postgres::test_util::TestDatabase;
 use nvisy_postgres::types::{ApiTokenType, WorkspaceRole};
 use nvisy_s3::TestBlobStore;
 use nvisy_webhook::reqwest::ReqwestClient;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::ServiceArgs;
@@ -172,7 +176,7 @@ impl TestApp {
     /// # Panics
     ///
     /// Panics if the document cannot be served or parsed.
-    pub async fn openapi(&self) -> serde_json::Value {
+    pub async fn openapi(&self) -> Value {
         let config = OpenApiConfig::default();
         let app = routes(CustomRoutes::new(), (*self.state).clone())
             .with_open_api(&config)
@@ -258,6 +262,61 @@ impl TestApp {
     /// application shuts down.
     pub fn spawn_workers(&self) -> WorkerSet {
         self.state.spawn_workers()
+    }
+
+    /// Uploads `file` to `workspace_id` as `actor`, returning the document's id.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the upload is refused.
+    pub async fn upload_document(&self, workspace_id: Uuid, actor: &Actor, file: Part) -> String {
+        let response = self
+            .server
+            .post(&format!("/workspaces/{workspace_id}/documents"))
+            .authorization_bearer(&actor.jwt)
+            .multipart(MultipartForm::new().add_part("file", file))
+            .await;
+        response.assert_status_success();
+        let uploaded: Value = response.json();
+        uploaded[0]["id"]
+            .as_str()
+            .expect("the document id")
+            .to_owned()
+    }
+
+    /// Starts a detection in `workspace_id` from `request`, the create-detection
+    /// body, as `actor`, and waits for its analysis, returning the detection's
+    /// path. Needs the workers [`spawn_workers`](Self::spawn_workers) starts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the detection is refused, fails, or does not complete within
+    /// thirty seconds.
+    pub async fn detect(&self, workspace_id: Uuid, actor: &Actor, request: &Value) -> String {
+        let response = self
+            .server
+            .post(&format!("/workspaces/{workspace_id}/detections"))
+            .authorization_bearer(&actor.jwt)
+            .json(request)
+            .await;
+        response.assert_status_success();
+        let detection: Value = response.json();
+        let id = detection["id"].as_str().expect("the detection id");
+        let path = format!("/workspaces/{workspace_id}/detections/{id}");
+        for _ in 0..120 {
+            let detection: Value = self
+                .server
+                .get(&path)
+                .authorization_bearer(&actor.jwt)
+                .await
+                .json();
+            match detection["status"].as_str() {
+                Some("complete") => return path,
+                Some("failed") => panic!("the detection failed: {}", detection["error"]),
+                _ => tokio::time::sleep(Duration::from_millis(250)).await,
+            }
+        }
+        panic!("the detection did not complete");
     }
 
     /// A pooled connection to the shared test database.

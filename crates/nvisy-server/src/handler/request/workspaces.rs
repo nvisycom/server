@@ -8,11 +8,12 @@ use garde::Validate;
 use nvisy_postgres::model::{
     NewWorkspace, UpdateWorkspace as UpdateWorkspaceModel, UpdateWorkspaceMember,
 };
-use nvisy_postgres::types::{Handle, Json, NotificationEvent, WorkspaceSettings};
+use nvisy_postgres::types::{Handle, NotificationEvent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::domain::WorkspaceSettings;
 use crate::extract::normalize::{trimmed, trimmed_opt};
 use crate::extract::validators::NonBlank;
 use crate::response::{ErrorKind, Result};
@@ -71,7 +72,7 @@ impl CreateWorkspace {
             description: self.description,
             avatar_url: None,
             metadata: None,
-            settings: self.settings.map(|settings| Json::encode(&settings)),
+            settings: self.settings.map(|settings| settings.to_column()),
             created_by: account_id,
         })
     }
@@ -110,7 +111,7 @@ impl UpdateWorkspace {
         Ok(UpdateWorkspaceModel {
             display_name: self.display_name,
             description: self.description.map(Some),
-            settings: self.settings.map(|settings| Json::encode(&settings)),
+            settings: self.settings.map(|settings| settings.to_column()),
             ..Default::default()
         })
     }

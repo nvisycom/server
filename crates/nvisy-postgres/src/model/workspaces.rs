@@ -5,7 +5,7 @@ use jiff_diesel::Timestamp;
 use uuid::Uuid;
 
 use crate::schema::workspaces;
-use crate::types::{Handle, Json, WorkspaceMetadata, WorkspaceSettings};
+use crate::types::{Handle, Json, WorkspaceMetadata};
 
 /// Main workspace model representing a workspace workspace.
 #[derive(Debug, Clone, PartialEq, Queryable, Selectable)]
@@ -24,8 +24,8 @@ pub struct Workspace {
     pub avatar_url: Option<String>,
     /// Additional workspace metadata.
     pub metadata: Json<WorkspaceMetadata>,
-    /// Workspace-specific settings.
-    pub settings: Json<WorkspaceSettings>,
+    /// Workspace-specific settings, which the server reads and validates.
+    pub settings: Json<serde_json::Value>,
     /// Account that created the workspace.
     pub created_by: Uuid,
     /// Timestamp when the workspace was created.
@@ -53,7 +53,7 @@ pub struct NewWorkspace {
     /// Metadata.
     pub metadata: Option<Json<WorkspaceMetadata>>,
     /// Settings.
-    pub settings: Option<Json<WorkspaceSettings>>,
+    pub settings: Option<Json<serde_json::Value>>,
     /// Created by.
     pub created_by: Uuid,
 }
@@ -105,5 +105,5 @@ pub struct UpdateWorkspace {
     /// Metadata.
     pub metadata: Option<Json<WorkspaceMetadata>>,
     /// Settings.
-    pub settings: Option<Json<WorkspaceSettings>>,
+    pub settings: Option<Json<serde_json::Value>>,
 }

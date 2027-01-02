@@ -13,6 +13,7 @@ use async_stream::stream;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::sse::Event;
+use elide_runtime::elide::entity::LabelCatalog;
 use nvisy_postgres::types::DetectionStatus;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -171,6 +172,31 @@ fn get_detection_docs(op: TransformOperation) -> TransformOperation {
     op.summary("Get detection")
         .description("Returns the detection and its status for review.")
         .response::<200, Json<WorkspaceDetection>>()
+}
+
+/// Lists the labels a reviewer may give an entity of a detection.
+#[tracing::instrument(skip_all)]
+async fn get_detection_labels(
+    State(detections): State<domain::WorkspaceDetectionService>,
+    authz: Authorized<markers::ViewDetections>,
+    Path(path_params): Path<WorkspaceDetectionPathParams>,
+) -> Result<Json<LabelCatalog>> {
+    let catalog = detections
+        .labels(authz.workspace.id, path_params.detection_id.as_uuid())
+        .await?;
+    Ok(Json(catalog))
+}
+
+fn get_detection_labels_docs(op: TransformOperation) -> TransformOperation {
+    op.summary("Get detection labels")
+        .description(
+            "Returns the labels a reviewer may give a finding of the detection, by adding it or \
+             relabelling it: every label the detection's policies scope, at the versions the \
+             detection ran, in the same shape as the label capabilities. Editing the detection \
+             with any other label is refused. Answers `409` until the detection is analyzed.",
+        )
+        .response::<200, Json<LabelCatalog>>()
+        .response::<409, Json<ErrorResponse>>()
 }
 
 /// Lists a workspace's detection trees, with pagination on detections.
@@ -459,6 +485,10 @@ pub fn routes() -> ApiRouter<ServiceState> {
             "/workspaces/{workspaceId}/detections/{detectionId}",
             get_with(get_detection, get_detection_docs)
                 .patch_with(edit_detection, edit_detection_docs),
+        )
+        .api_route(
+            "/workspaces/{workspaceId}/detections/{detectionId}/labels",
+            get_with(get_detection_labels, get_detection_labels_docs),
         )
         .api_route(
             "/workspaces/{workspaceId}/detections/trees",

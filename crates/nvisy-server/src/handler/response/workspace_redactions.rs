@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use elide_runtime::certificate::{
-    CertificateActivity, CertificateApproval, CertificateStatus, DocumentCertificate,
+    Certificate, CertificateActivity, CertificateApproval, CertificateStatus,
 };
 use elide_runtime::elide::report::AppliedReport;
 use jiff::Timestamp;
@@ -114,11 +114,12 @@ pub struct WorkspaceRedactionCertificate {
     /// check, both `complete`.
     pub approval: CertificateApproval,
     /// What the redaction withheld and why: the files it read and wrote by
-    /// digest, the policies it ran under, and each reviewer decision behind
-    /// it. `redacted_by` and each decision's `by` are account ids.
+    /// digest, the report it applied, the policies it ran under, each finding
+    /// withheld or left visible, the hidden content stripped by class, and
+    /// each reviewer decision behind it. `redacted_by` and each decision's `by` are account ids.
     /// `document.name` and each decision's `reason` are carried as written,
     /// so can hold a withheld value.
-    pub certificate: DocumentCertificate,
+    pub certificate: Certificate,
     /// Everything that happened to the file, oldest first, as the PDF's
     /// activity prints it: its upload, the detection, each reviewer's
     /// decisions, the redaction, and each approval of it by a review that

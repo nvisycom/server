@@ -16,7 +16,10 @@ use std::collections::HashMap;
 
 use elide_runtime::PendingReport;
 use elide_runtime::elide::audit::AuditDigest;
+use elide_runtime::elide::content::HiddenContentPolicy;
+use elide_runtime::elide::entity::LabelCatalog;
 use elide_runtime::elide::report::Artifacts;
+use elide_runtime::governance::compile_catalog;
 use elide_runtime::governance::policy::Policy;
 use elide_runtime::provider::DocumentContext;
 use elide_runtime::review::EditSet;
@@ -35,11 +38,11 @@ use nvisy_postgres::types::{
 use nvisy_postgres::{AsyncConnection, PgClient, PgConn, PgConnection};
 use uuid::Uuid;
 
-use crate::domain::detection_decisions;
 use crate::domain::input::{CreateDetectionInput, DerivedPolicyInput, DetectionSourceInput};
 use crate::domain::json::{encode, policy_to_run};
 use crate::domain::output::{CreatedDetection, FoundDetection, WithPolicies};
 use crate::domain::workspace_policies::resolve_derived_policy;
+use crate::domain::{WorkspaceSettings, detection_decisions};
 use crate::response::{Error, ErrorKind, Resource, Result};
 use crate::service::event::EventEmitter;
 use crate::service::{ArtifactReader, DetectionQueue, event, recorded_digest};
@@ -65,6 +68,9 @@ struct CommitDetection {
     new_detection: NewWorkspaceDetection,
     /// Effective document scope for the analysis job.
     scope: Option<DocumentContext>,
+    /// What becomes of the document's hidden content: the request's policy, or
+    /// else its workspace's.
+    hidden_content: HiddenContentPolicy,
     /// Policies the analysis job resolves.
     policies: CommitPolicies,
 }
@@ -168,6 +174,16 @@ impl WorkspaceDetectionService {
             DetectionSourceInput::Labels(derived) => CommitPolicies::Derived(derived),
         };
 
+        // A request that sets no hidden-content policy runs under its workspace's.
+        let hidden_content = match input.hidden_content {
+            Some(policy) => policy,
+            None => {
+                WorkspaceSettings::load(&mut conn, workspace_id)
+                    .await?
+                    .hidden_content
+            }
+        };
+
         let retention_override = input.retention_override.map(|over| Json::encode(&over));
         let new_detection = NewWorkspaceDetection {
             workspace_id,
@@ -187,6 +203,7 @@ impl WorkspaceDetectionService {
                     workspace_id,
                     new_detection,
                     scope: input.scope,
+                    hidden_content,
                     policies,
                 },
             )
@@ -393,8 +410,9 @@ impl WorkspaceDetectionService {
     ///   has been reclaimed.
     /// - `Conflict` if the detection has no analysis yet, or `expected_rev` is stale
     ///   (a concurrent edit won).
-    /// - `BadRequest` if the edits do not validate against the report, or a
-    ///   single decision is too large to store.
+    /// - `BadRequest` if the edits do not validate against the report, give an
+    ///   entity a label none of the detection's policies scopes, or hold a
+    ///   decision too large to store.
     /// - A database error if a connection or the query fails.
     pub async fn set_edits(
         &self,
@@ -483,6 +501,10 @@ impl WorkspaceDetectionService {
 
         // The set as sent is checked first: splitting keeps only the last of two
         // edits answering one question, which would hide their contradiction.
+        let policies = self
+            .resolve_pinned_policies(workspace_id, detection.id)
+            .await?;
+        detection_decisions::check_labels_scoped(edits, &policies)?;
         let mut pending = self.load_report(workspace_id, &detection).await?;
         edits.validate(&pending.report)?;
         detection_decisions::apply(&mut pending.report, &attributed)?;
@@ -517,6 +539,34 @@ impl WorkspaceDetectionService {
                 .await?
         };
         self.reader.load_report(workspace_id, &report_blob).await
+    }
+
+    /// The labels a reviewer may give an entity of the detection: every label
+    /// its policies scope, at the versions it ran, each with its definition.
+    ///
+    /// It is the catalog the engine compiles from those policies, so a policy
+    /// edited or deleted since the detection ran does not change it.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if the detection does not exist in the workspace.
+    /// - `Conflict` if the detection has not been analyzed yet.
+    /// - `InternalServerError` if a pinned policy is malformed or no longer
+    ///   compiles.
+    /// - A database error if a connection or a query fails.
+    pub async fn labels(&self, workspace_id: Uuid, detection_id: Uuid) -> Result<LabelCatalog> {
+        let detection = self.find(workspace_id, detection_id).await?;
+        let policies = self
+            .resolve_pinned_policies(workspace_id, detection.id)
+            .await?;
+        if policies.is_empty() {
+            return Err(ErrorKind::Conflict.with_message("The detection has not been analyzed yet"));
+        }
+        compile_catalog(&policies, &[]).map_err(|err| {
+            ErrorKind::InternalServerError
+                .with_message("The detection's policies no longer compile")
+                .with_context(err.to_string())
+        })
     }
 
     /// Loads the exact policy definitions a detection was analyzed with, from the
@@ -604,6 +654,7 @@ impl WorkspaceDetectionService {
                 workspace_id: detection.workspace_id,
                 detection_id: detection_row.id,
                 scope: detection.scope,
+                hidden_content: detection.hidden_content,
                 policy_ids,
             };
             conn.insert_outbox(NewWorkspaceDetectionJob {

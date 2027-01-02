@@ -2,12 +2,13 @@
 
 use jiff::Timestamp;
 use nvisy_postgres::model;
-use nvisy_postgres::types::{Handle, NotificationEvent, WorkspaceRole, WorkspaceSettings};
+use nvisy_postgres::types::{Handle, NotificationEvent, WorkspaceRole};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{AccountRef, Page};
+use crate::domain::WorkspaceSettings;
 
 /// The workspace a resource belongs to: its id (the identity a client
 /// addresses it by) and its handle (display-only). Flattened into each
@@ -70,16 +71,14 @@ impl Workspace {
         created_by: AccountRef,
         hard_max_upload_bytes: u64,
     ) -> Self {
+        let settings = WorkspaceSettings::of(&workspace).resolved(hard_max_upload_bytes);
         Self {
             id: workspace.id,
             handle: workspace.handle,
             display_name: workspace.display_name,
             description: workspace.description,
             avatar_url: workspace.avatar_url,
-            settings: workspace
-                .settings
-                .or_default()
-                .resolved(hard_max_upload_bytes),
+            settings,
             created_by,
             member_role: WorkspaceRole::Owner,
             created_at: workspace.created_at.into(),
@@ -94,16 +93,14 @@ impl Workspace {
         created_by: AccountRef,
         hard_max_upload_bytes: u64,
     ) -> Self {
+        let settings = WorkspaceSettings::of(&workspace).resolved(hard_max_upload_bytes);
         Self {
             id: workspace.id,
             handle: workspace.handle,
             display_name: workspace.display_name,
             description: workspace.description,
             avatar_url: workspace.avatar_url,
-            settings: workspace
-                .settings
-                .or_default()
-                .resolved(hard_max_upload_bytes),
+            settings,
             created_by,
             member_role: member.member_role,
             created_at: workspace.created_at.into(),

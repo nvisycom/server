@@ -1,7 +1,7 @@
 //! Read side of the pipeline-run blob store: loading a run's staged outputs.
 
 use elide_runtime::PendingReport;
-use elide_runtime::certificate::DocumentCertificate;
+use elide_runtime::certificate::Certificate;
 use elide_runtime::elide::audit::AuditDigest;
 use elide_runtime::elide::report::{AppliedReport, Artifacts};
 use elide_runtime::elide::schema::{Schema, Stored};
@@ -229,7 +229,7 @@ impl ArtifactReader {
         .await
     }
 
-    /// Loads and decodes a redaction's [`DocumentCertificate`] from its already-resolved
+    /// Loads and decodes a redaction's [`Certificate`] from its already-resolved
     /// blob. Holds no database connection: only object-store I/O and decryption.
     ///
     /// # Errors
@@ -244,7 +244,7 @@ impl ArtifactReader {
         &self,
         workspace_id: Uuid,
         certificate_blob: &Blob,
-    ) -> Result<DocumentCertificate> {
+    ) -> Result<Certificate> {
         let plaintext = self
             .read_decrypted::<ReportKey>(
                 workspace_id,

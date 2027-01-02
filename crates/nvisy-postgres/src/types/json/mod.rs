@@ -1,8 +1,8 @@
 //! Value types stored in `JSONB` columns.
 //!
 //! Everything persisted as `JSONB` lives here: the generic [`Json`] column
-//! wrapper, the notification and activity payload enums, and the workspace
-//! settings / retention value types.
+//! wrapper, the notification and activity payload enums, and the retention
+//! value types.
 
 mod activity_params;
 mod detection_metadata;
@@ -11,7 +11,6 @@ mod retention;
 mod typed_json;
 mod webhook_headers;
 mod workspace_metadata;
-mod workspace_settings;
 
 pub use activity_params::{
     ActivityPayload, ConnectionActivityParams, DetectionActivityParams, DocumentActivityParams,
@@ -27,9 +26,7 @@ pub use notification_params::{
 };
 pub use retention::{
     EPHEMERAL_WINDOW_HOURS, MAX_RETENTION_DAYS, Retention, RetentionOverride, RetentionScope,
-    RetentionSettings,
 };
 pub use typed_json::Json;
 pub use webhook_headers::{InvalidHeader, WebhookHeaders};
 pub use workspace_metadata::WorkspaceMetadata;
-pub use workspace_settings::{RasterPolicy, ReviewSettings, WorkspaceSettings};

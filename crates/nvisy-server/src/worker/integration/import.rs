@@ -26,6 +26,7 @@ use super::connector::Connector;
 use super::count_transferred;
 use super::file_source::{FileSource, SourceEntry};
 use super::naming::{object_basename, object_extension};
+use crate::domain::WorkspaceSettings;
 use crate::response::Result;
 use crate::service::{ConnectionConfig, CryptoService, HashingReader, Infra, Measurements};
 
@@ -161,9 +162,7 @@ impl Importer {
             .find_workspace_by_id(workspace_id)
             .await?
             .map(|workspace| {
-                workspace
-                    .settings
-                    .or_default()
+                WorkspaceSettings::of(&workspace)
                     .retention
                     .original_documents
                     .expires_at(jiff::Timestamp::now())

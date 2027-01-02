@@ -1,11 +1,11 @@
 //! Data-retention value types: the typed rules for how long each class of stored
 //! data is kept.
 //!
-//! These are pure serializable views of stored JSON — a workspace's
-//! `settings.retention` baseline ([`RetentionSettings`], one [`Retention`] per
-//! [`RetentionScope`]) and a detection's per-scope override ([`RetentionOverride`],
-//! snapshotted on the detection it ran under). The worker that enforces them lives
-//! in the server crate.
+//! These are pure serializable views of stored JSON — a [`Retention`] per
+//! [`RetentionScope`], and a detection's per-scope override
+//! ([`RetentionOverride`], snapshotted on the detection it ran under). The
+//! workspace baseline and the worker that enforces them live in the server
+//! crate.
 
 use jiff::{Span, Timestamp};
 use serde::de::Error as _;
@@ -119,50 +119,6 @@ pub enum RetentionScope {
     Intermediates,
 }
 
-/// Retention for every scope. Missing fields default to [`Retention::Ephemeral`],
-/// so an empty settings blob deletes each class of data once the processing
-/// window has passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RetentionSettings {
-    /// Retention for uploaded/imported source documents.
-    pub original_documents: Retention,
-    /// Retention for generated redacted documents.
-    pub redacted_documents: Retention,
-    /// Retention for detection reports, applied reports and certificates.
-    pub reports: Retention,
-    /// Retention for enrichment intermediates (OCR layout, transcript).
-    pub intermediates: Retention,
-}
-
-impl RetentionSettings {
-    /// The retention configured for `scope`.
-    #[must_use]
-    pub fn get(&self, scope: RetentionScope) -> Retention {
-        match scope {
-            RetentionScope::OriginalDocuments => self.original_documents,
-            RetentionScope::RedactedDocuments => self.redacted_documents,
-            RetentionScope::Reports => self.reports,
-            RetentionScope::Intermediates => self.intermediates,
-        }
-    }
-
-    /// The effective retention for `scope`: a detection's retention override wins
-    /// over this workspace baseline; data with no override passes `None`.
-    #[must_use]
-    pub fn resolve(
-        &self,
-        scope: RetentionScope,
-        override_: Option<&RetentionOverride>,
-    ) -> Retention {
-        override_
-            .and_then(|over| over.get(scope))
-            .unwrap_or_else(|| self.get(scope))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use jiff::{Span, Timestamp};
@@ -194,50 +150,5 @@ mod tests {
         }
         // A window is required: nothing is kept indefinitely.
         assert!(parse(serde_json::json!({ "mode": "persistent" })).is_err());
-    }
-
-    #[test]
-    fn resolve_prefers_override() {
-        let workspace = RetentionSettings {
-            redacted_documents: Retention::Persistent { days: 30 },
-            ..Default::default()
-        };
-        let over = RetentionOverride {
-            redacted_documents: Some(Retention::Ephemeral),
-            ..Default::default()
-        };
-        // Override wins when set.
-        assert_eq!(
-            workspace.resolve(RetentionScope::RedactedDocuments, Some(&over)),
-            Retention::Ephemeral,
-        );
-        // Workspace baseline applies when there is no override.
-        assert_eq!(
-            workspace.resolve(RetentionScope::RedactedDocuments, None),
-            Retention::Persistent { days: 30 },
-        );
-        // A scope the override leaves unset inherits the workspace value (here the
-        // default, which is Ephemeral).
-        assert_eq!(
-            workspace.resolve(RetentionScope::Reports, Some(&over)),
-            Retention::Ephemeral,
-        );
-    }
-
-    #[test]
-    fn original_documents_ignore_override() {
-        let workspace = RetentionSettings {
-            original_documents: Retention::Persistent { days: 30 },
-            ..Default::default()
-        };
-        // Original documents are ingested, not produced by a detection, so an
-        // override never applies — the workspace baseline always wins.
-        assert_eq!(
-            workspace.resolve(
-                RetentionScope::OriginalDocuments,
-                Some(&RetentionOverride::default())
-            ),
-            Retention::Persistent { days: 30 },
-        );
     }
 }

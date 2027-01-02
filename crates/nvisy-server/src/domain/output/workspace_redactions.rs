@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use elide_runtime::certificate::{
-    CertificateActivity, CertificateApproval, CertificateStatus, DocumentCertificate,
+    Certificate, CertificateActivity, CertificateApproval, CertificateStatus,
 };
 use elide_runtime::elide::report::AppliedReport;
 use jiff::Timestamp;
@@ -37,7 +37,7 @@ pub struct RedactionCertificate {
     pub approval: CertificateApproval,
     /// What the redaction withheld and why, the files it read and wrote, and
     /// the policies it ran under.
-    pub certificate: DocumentCertificate,
+    pub certificate: Certificate,
     /// Everything that happened to the file, oldest first: the activity the
     /// certificate's PDF prints.
     pub activity: Vec<CertificateActivity<CertificateAction>>,

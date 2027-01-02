@@ -12,12 +12,16 @@
 //! applied, so it is keyed by its content: identical adds redact the same span,
 //! so they are one decision.
 
+use std::collections::HashSet;
+
+use elide_runtime::elide::entity::LabelRef;
 use elide_runtime::elide::modality::Modality;
 use elide_runtime::elide::modality::audio::Audio;
 use elide_runtime::elide::modality::image::Image;
 use elide_runtime::elide::modality::tabular::Tabular;
 use elide_runtime::elide::modality::text::Text;
 use elide_runtime::elide::report::{Parts, Report};
+use elide_runtime::governance::policy::Policy;
 use elide_runtime::review::{Edit, EditBucket, EditSet, HiddenChoices, HiddenContentEdits, Retag};
 use nvisy_postgres::model::WorkspaceDetectionEdit;
 use serde::Serialize;
@@ -53,6 +57,47 @@ pub(crate) fn split(edits: &EditSet) -> Result<Vec<Decision>> {
     split_bucket::<Audio>(edits, &mut decisions)?;
     split_hidden(&edits.hidden, &mut decisions);
     Ok(decisions.into_vec())
+}
+
+/// Checks that every label `edits` gives an entity, by adding it or by
+/// relabelling it, is one `policies` scope.
+///
+/// A policy acts only on the labels it scopes, so an entity under any other
+/// label would reach no rule or fallback, and redaction refuses it.
+///
+/// # Errors
+///
+/// - `BadRequest` naming each label no policy scopes.
+pub(crate) fn check_labels_scoped(edits: &EditSet, policies: &[Policy]) -> Result<()> {
+    let scoped: HashSet<LabelRef> = policies.iter().flat_map(Policy::label_scope).collect();
+    let mut unscoped: Vec<LabelRef> = Vec::new();
+    labels_given::<Text>(edits, &mut unscoped);
+    labels_given::<Tabular>(edits, &mut unscoped);
+    labels_given::<Image>(edits, &mut unscoped);
+    labels_given::<Audio>(edits, &mut unscoped);
+    unscoped.retain(|label| !scoped.contains(label));
+    unscoped.sort();
+    unscoped.dedup();
+    if unscoped.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = unscoped.iter().map(LabelRef::as_str).collect();
+    Err(ErrorKind::BadRequest.with_message(format!(
+        "No policy of this detection scopes the label{} {}, so nothing could redact it",
+        if names.len() == 1 { "" } else { "s" },
+        names.join(", ")
+    )))
+}
+
+/// Pushes onto `labels` each label one modality's `edits` give an entity.
+fn labels_given<M: EditBucket>(edits: &EditSet, labels: &mut Vec<LabelRef>) {
+    for edit in M::bucket(edits) {
+        match edit {
+            Edit::Add(add) => labels.push(add.label.clone()),
+            Edit::Retag(retag) => labels.extend(retag.label.clone()),
+            Edit::Suppress(_) => {}
+        }
+    }
 }
 
 /// Joins decisions back into one [`EditSet`].
