@@ -149,7 +149,7 @@ tracing-subscriber = { version = "0.3", features = [] }
 
 # Testing utilities
 tempfile = { version = "3.27", features = [] }
-testcontainers-modules = { version = "0.15", features = [] }
+testcontainers-modules = { version = "0.16", features = [] }
 
 # (De)serialization
 csv = { version = "1.4", features = [] }
